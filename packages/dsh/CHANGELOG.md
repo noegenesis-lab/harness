@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.1.1 -->
+## v0.1.1
+
+### Bug Fixes
+
+- [`d42ac9d`](https://github.com/noegenesis-lab/harness/commit/d42ac9d237cece205d52c27bf17777216378cfa6): Fix strict Cordis context activation errors in `@noegenesis/harness-dsh`: avoid direct reads of un-injected `ctx.sessionController` (use `ctx.get('sessionController')` + reactive `ctx.inject(['sessionController'], ...)`), register `wakeup` via `ctx.provide('wakeup', service)` instead of direct property assignment, and await initialization inside `apply()`. ([#6](https://github.com/noegenesis-lab/harness/pull/6) by @fu050409)
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.1.0 -->
 ## v0.1.0
 
