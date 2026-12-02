@@ -1,0 +1,46 @@
+name: Semifold CI
+on:
+  push:
+    branches: [main]
+
+env:
+  CLICOLOR_FORCE: 1
+
+permissions:
+  id-token: write
+  contents: write
+  pull-requests: write
+
+jobs:
+  build:
+    name: Version or Publish
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.semifold.outputs['semifold-version'] }}
+      publish: ${{ steps.semifold.outputs['semifold-publish'] }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          registry-url: 'https://registry.npmjs.org'
+      - name: Install dependencies and build
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+      - name: Setup Semifold
+        uses: noctisynth/setup-semifold@main
+      - name: Semifold CI
+        id: semifold
+        run: semifold ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Remove `NODE_AUTH_TOKEN` if you want to use OIDC
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}

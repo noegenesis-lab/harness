@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Autonomous wakeup",
+    "description": "Lets agents define reusable, persistent scripts and stream sources to filter external context and wake themselves with followups on their own rules."
+  }
+}

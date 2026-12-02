@@ -1,0 +1,20 @@
+# AGENTS.md
+
+`noema-harness` 是面向 DeepSeek Harness (DSH) 的自主持久化唤醒插件：让 Agent 通过可复用、可持久化的脚本自主决定何时触发 Followup 以及注入哪些上下文，实现持续自主工作。
+
+## 主题导航
+
+| 主题 | 文档 | 说明 |
+| --- | --- | --- |
+| 架构与技术栈 | [.agents/ARCHITECTURE.md](.agents/ARCHITECTURE.md) | 技术栈选型依据、模块边界、依赖方向与代码禁区 |
+| 自主唤醒与上下文注入规范 | [.agents/specs/autonomous-wakeup.md](.agents/specs/autonomous-wakeup.md) | 资产模型、脚本 I/O 契约、触发驱动、Agent 工具面与验收标准 |
+| 待定设计权衡 | [.agents/proposals/001-design-decisions.md](.agents/proposals/001-design-decisions.md) | 脚本作用域、推送通道、可选护栏与多 Session 路由方案权衡 |
+| DSH 宿主 API 核对记录 | [.agents/evidence/dsh-host-api.md](.agents/evidence/dsh-host-api.md) | 本机 DSH 安装包实测核对的 Agent、Schedule、Storage 与 Bundle 事实 |
+| 待办事项 | [.agents/todos/](.agents/todos/) | 各专题当前未完成项、阻塞点与下一步 |
+
+## 全仓硬规则
+
+- **核心红线（注意力的控制权反转）**：外部平台（如 QQ 等，由 `qq-cli` 等基建 CLI 接入）只能提供或注入上下文，**严禁绕过 Agent 预设规则直接触发 `agent.followup()` / `agent.steer()`**；Followup 在且仅在 Agent 自己预设的持久化规则满足时触发。
+- **最大自由度原则**：优先赋予 Agent 最大的表达与自治自由。不自造受限 DSL，不限制脚本语言与外部 CLI 调用，不强加不可关闭的“保姆式”硬限流；所有限制性策略默认保持轻量或可选配置。
+- **模块与宿主边界**：业务判定（`domain/`）与 I/O、DSH 宿主调用（`adapters/`）解耦并可独立单测；严禁向 DSH Session log 写入自定义事件类型，持久化运行态统一走 DSH `ctx.storageDomain`。
+- **工程约定**：TypeScript（ESM）+ pnpm + Biome（2 空格缩进、单引号）+ `tsrs`（实验性类型检查）+ Vitest；`.ts`/`.tsx` 文件名使用 `kebab-case`；提交前需通过 lint、format、typecheck 与测试。
