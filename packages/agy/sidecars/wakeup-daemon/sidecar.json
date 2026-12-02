@@ -1,0 +1,6 @@
+{
+  "command": "node",
+  "args": ["../../dist/cli/sidecar.js"],
+  "restart_policy": "always",
+  "description": "Persistent autonomous wakeup daemon running reusable rule scripts and managed CLI streams."
+}

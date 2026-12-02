@@ -1,6 +1,7 @@
 {
   "name": "@noegenesis/harness-dsh",
   "version": "0.0.0",
+  "license": "MIT",
   "publishConfig": {
     "access": "public"
   },

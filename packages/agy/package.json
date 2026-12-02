@@ -1,0 +1,56 @@
+{
+  "name": "@noegenesis/harness-agy",
+  "version": "0.0.0",
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/noegenesis-lab/harness.git",
+    "directory": "packages/agy"
+  },
+  "homepage": "https://github.com/noegenesis-lab/harness/tree/main/packages/agy#readme",
+  "bugs": {
+    "url": "https://github.com/noegenesis-lab/harness/issues"
+  },
+  "description": "Autonomous persistent script-gated wakeup and context injection plugin for Google Antigravity (Sidecar + MCP + Hooks)",
+  "keywords": [
+    "antigravity",
+    "agy",
+    "mcp",
+    "sidecar",
+    "ai-agent",
+    "autonomous-wakeup",
+    "context-injection"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "noema-agy-sidecar": "./dist/cli/sidecar.js",
+    "noema-agy-mcp": "./dist/cli/mcp-server.js",
+    "noema-agy-hook": "./dist/cli/hook.js"
+  },
+  "files": [
+    "dist",
+    "plugin.json",
+    "mcp_config.json",
+    "hooks.json",
+    "sidecars",
+    "rules",
+    "README.md",
+    "README.zh.md"
+  ],
+  "dependencies": {
+    "@noegenesis/harness-core": "workspace:*"
+  },
+  "scripts": {
+    "build": "tsrs -p tsconfig.json",
+    "typecheck": "tsrs --noEmit -p tsconfig.json"
+  }
+}

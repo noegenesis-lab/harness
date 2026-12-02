@@ -14,6 +14,7 @@ Instead of letting noisy chats, inboxes, or webhooks interrupt your agent on eve
 | --- | --- | --- |
 | [`@noegenesis/harness-dsh`](packages/dsh/README.md) | **DeepSeek Harness (DSH)** | Native DSH plugin bundle backed by `storageDomain`, `agent.inject()` / `followup()` / `steer()`, and unloaded session recovery. |
 | [`@noegenesis/harness-pi`](packages/pi/README.md) | **Pi Coding Agent** | Native Pi extension backed by `pi.sendMessage({ triggerTurn: false })`, `pi.sendUserMessage({ deliverAs })`, `agent_end`, and atomic local persistence. |
+| [`@noegenesis/harness-agy`](packages/agy/README.md) | **Google Antigravity (`agy`)** | Native Antigravity plugin combining a persistent Sidecar daemon, stdio MCP server, `PreInvocation`/`Stop` hooks, and `agentapi` followups. |
 | [`@noegenesis/harness-core`](packages/core/README.md) | **Host-agnostic Core** | Shared rule engine, script I/O contract, managed `ndjson`/`line` stream supervisor, lazy context materialization, and canonical tool definitions. |
 
 ## Core Model
@@ -29,3 +30,4 @@ See each package's README for installation and usage instructions:
 
 - [DeepSeek Harness Guide (`@noegenesis/harness-dsh`)](packages/dsh/README.md)
 - [Pi Coding Agent Guide (`@noegenesis/harness-pi`)](packages/pi/README.md)
+- [Google Antigravity Guide (`@noegenesis/harness-agy`)](packages/agy/README.md)

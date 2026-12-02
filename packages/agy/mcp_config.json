@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "noema-wakeup": {
+      "command": "node",
+      "args": ["./dist/cli/mcp-server.js"]
+    }
+  }
+}

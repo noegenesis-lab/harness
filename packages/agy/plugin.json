@@ -1,0 +1,12 @@
+{
+  "name": "noema-harness",
+  "author": {
+    "name": "Noegenesis Lab",
+    "url": "https://github.com/noegenesis-lab"
+  },
+  "homepage": "https://github.com/noegenesis-lab/harness/tree/main/packages/agy#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/noegenesis-lab/harness"
+  }
+}
