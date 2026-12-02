@@ -8,19 +8,13 @@
 
 ## 安装与启用
 
-安装扩展包：
+通过 Pi 包管理器直接一键安装（已声明 `pi.extensions` 与 `pi-package` 清单，Pi 会自动发现并加载扩展）：
 
 ```bash
-npm install @noegenesis/harness-pi
+pi install npm:@noegenesis/harness-pi
 ```
 
-在 Pi 扩展配置中启用 `@noegenesis/harness-pi`，或在 `~/.pi/agent/extensions/` 下放置一层薄入口：
-
-```ts
-export { default } from '@noegenesis/harness-pi'
-```
-
-如需自定义配置，可使用 `createPiWakeupExtension`：
+如需自定义配置，可在 `~/.pi/agent/extensions/` 中引入 `createPiWakeupExtension`：
 
 ```ts
 import { createPiWakeupExtension } from '@noegenesis/harness-pi'

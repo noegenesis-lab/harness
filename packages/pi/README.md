@@ -8,19 +8,13 @@ External platforms and local CLIs (`qq-cli`, `himalaya`, `lark-cli`, `fswatch`, 
 
 ## Installation
 
-Install the extension package in your Pi environment:
+Install directly via Pi's package manager (auto-discovered via the `pi.extensions` manifest):
 
 ```bash
-npm install @noegenesis/harness-pi
+pi install npm:@noegenesis/harness-pi
 ```
 
-Then register `@noegenesis/harness-pi` in your Pi extensions configuration, or create a thin wrapper in `~/.pi/agent/extensions/`:
-
-```ts
-export { default } from '@noegenesis/harness-pi'
-```
-
-Or pass custom options via `createPiWakeupExtension`:
+Or install into a custom extension wrapper in `~/.pi/agent/extensions/` when you want to pass explicit options via `createPiWakeupExtension`:
 
 ```ts
 import { createPiWakeupExtension } from '@noegenesis/harness-pi'
