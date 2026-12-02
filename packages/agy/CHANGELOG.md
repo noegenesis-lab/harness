@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.1.3 -->
+## v0.1.3
+
+### Bug Fixes
+
+- [`2cb02c4`](https://github.com/noegenesis-lab/harness/commit/2cb02c4af4f558bdddc258275080b4ebee08d671): Auto-resolve `agentapi` binary across Antigravity install directories, add actionable diagnostics when `ANTIGRAVITY_LS_ADDRESS` is unavailable, track the active conversation ID from Hooks for default MCP rule targeting, respect `USER_CANCELED` stop hooks, and document the Antigravity App vs `agy` CLI capability matrix. ([#12](https://github.com/noegenesis-lab/harness/pull/12) by @fu050409)
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.1.2 -->
 ## v0.1.2
 
