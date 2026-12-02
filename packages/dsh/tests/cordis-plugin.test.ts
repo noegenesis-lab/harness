@@ -13,7 +13,7 @@ import type {
   DshToolDefinition,
   DshUserMessage,
 } from '../src/dsh-host-types.js'
-import { inject as dshInject } from '../src/index.js'
+import { apply as dshApply, inject as dshInject } from '../src/index.js'
 
 const ALLOWED_SCHEMA_KEYS = new Set([
   'type',
@@ -285,5 +285,83 @@ describe('adapters/cordis-plugin & DSH contract compliance', () => {
     await teardownPromise
     expect(domainClosed).toBe(true)
     expect(registeredTools.size).toBe(0)
+  })
+
+  it('activates cleanly under a strict Cordis Proxy that forbids un-injected reads and direct property writes', async () => {
+    const storageDomain = createMockStorageDomain()
+    const registeredTools = new Map<string, DshToolDefinition>()
+    const provided = new Map<string, unknown>()
+    const cleanups: Array<() => void | Promise<void>> = []
+    const injectedCallbacks: Array<{ deps: readonly string[]; cb: (ctx: DshContext) => void }> = []
+
+    const rawCtx: Record<string, unknown> = {
+      agents: { get: () => undefined, list: () => [] },
+      tools: {
+        register(def: DshToolDefinition) {
+          registeredTools.set(def.name, def)
+          return () => {
+            registeredTools.delete(def.name)
+          }
+        },
+      },
+      storageDomain,
+      get(name: string) {
+        return provided.get(name)
+      },
+      provide(name: string, value: unknown) {
+        provided.set(name, value)
+        return () => {
+          provided.delete(name)
+        }
+      },
+      inject(deps: readonly string[], cb: (ctx: DshContext) => void) {
+        injectedCallbacks.push({ deps, cb })
+        return () => {}
+      },
+      on() {
+        return () => {}
+      },
+      effect(cb: () => void | (() => void | Promise<void>)) {
+        const res = cb()
+        if (typeof res === 'function') cleanups.push(res)
+        return () => {}
+      },
+    }
+
+    const allowedReadProps = new Set([
+      ...dshInject,
+      'get',
+      'provide',
+      'inject',
+      'on',
+      'effect',
+      'logger',
+    ])
+
+    const strictProxy = new Proxy(rawCtx, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && !allowedReadProps.has(prop)) {
+          throw new Error(`cannot get property "${prop}" without inject`)
+        }
+        return Reflect.get(target, prop, receiver)
+      },
+      set(_target, prop) {
+        throw new Error(`cannot set property "${String(prop)}" without provide`)
+      },
+    }) as unknown as DshContext
+
+    await dshApply(strictProxy, { defaultScriptsDir: join(workDir, 'scripts') })
+
+    expect(registeredTools.size).toBe(6)
+    expect(provided.has('wakeup')).toBe(true)
+    expect(injectedCallbacks).toHaveLength(1)
+    expect(injectedCallbacks[0]?.deps).toEqual(['sessionController'])
+
+    for (const cleanup of cleanups) {
+      await cleanup()
+    }
+    expect(provided.has('wakeup')).toBe(false)
+    expect(registeredTools.size).toBe(0)
+    expect(storageDomain.closed).toBe(true)
   })
 })

@@ -5,13 +5,9 @@ import type { DshContext } from './dsh-host-types.js'
 export const name = 'noema-harness'
 export const inject = ['agents', 'tools', 'storageDomain'] as const
 
-export function apply(ctx: DshContext, config: WakeupPluginConfig = {}): void {
+export async function apply(ctx: DshContext, config: WakeupPluginConfig = {}): Promise<void> {
   const { ready } = mountCordisPlugin(ctx, config)
-  ready.catch((error: unknown) => {
-    ctx.logger?.error?.(
-      `[noema-harness] startup failed: ${error instanceof Error ? error.message : String(error)}`,
-    )
-  })
+  await ready
 }
 
 export * from '@noegenesis/harness-core'

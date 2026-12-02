@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Autonomous wakeup",
-    "description": "Lets agents define reusable, persistent scripts and foreground CLI streams to filter external context and trigger followups only when their own rules match. Exposes six agent tools (wakeup_script_manage, wakeup_source_manage, wakeup_rule_put, wakeup_rule_list, wakeup_rule_control, wakeup_rule_test) supporting scheduled polling, dynamic next-run delays, turn-end loops, and NDJSON/line event streams. Scripts execute locally on the host; set config.paused to true or disable the plugin in Plugins to stop timers and managed streams without deleting stored rules or script files.",
+    "description": "Lets agents filter external context with persistent scripts and CLI streams, triggering followups only when their own rules match.",
     "detail": "docs/DETAIL.md"
   }
 }

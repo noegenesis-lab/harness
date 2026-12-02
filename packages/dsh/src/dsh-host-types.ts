@@ -100,6 +100,7 @@ export interface DshContext {
   readonly sessionController?: DshSessionController
   readonly logger?: DshLogger
   get?(name: string): unknown
+  provide?(name: string, value?: unknown): () => void
   inject?(deps: readonly string[], callback: (ctx: DshContext) => void): () => void
   on?(event: string, listener: (...args: unknown[]) => void): () => void
   effect(
