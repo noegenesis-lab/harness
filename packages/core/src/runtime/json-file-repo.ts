@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import {
   parseRuleRecord,
@@ -34,6 +34,7 @@ export class JsonFileWakeupRepository implements WakeupRepository {
   private readonly rules = new Map<string, RuleRecord>()
   private readonly staged = new Map<string, StagedContextRecord>()
   private writeChain: Promise<void> = Promise.resolve()
+  private tmpSeq = 0
 
   private constructor(private readonly filePath: string) {}
 
@@ -73,23 +74,61 @@ export class JsonFileWakeupRepository implements WakeupRepository {
     }
   }
 
-  private persist(mutate: () => void): Promise<void> {
-    const job = this.writeChain.then(async () => {
-      mutate()
+  private persist<R>(
+    prepare: (draft: {
+      scripts: Map<string, ScriptRecord>
+      streams: Map<string, StreamSourceRecord>
+      rules: Map<string, RuleRecord>
+      staged: Map<string, StagedContextRecord>
+    }) => { readonly changed: boolean; readonly result: R },
+  ): Promise<R> {
+    const job = this.writeChain.then(async (): Promise<R> => {
+      const draft = {
+        scripts: new Map(this.scripts),
+        streams: new Map(this.streams),
+        rules: new Map(this.rules),
+        staged: new Map(this.staged),
+      }
+      const { changed, result } = prepare(draft)
+      if (!changed) {
+        return result
+      }
       const snapshot: PersistedSnapshot = {
         version: 1,
-        scripts: Object.fromEntries(this.scripts.entries()),
-        streamSources: Object.fromEntries(this.streams.entries()),
-        rules: Object.fromEntries(this.rules.entries()),
-        stagedContexts: Object.fromEntries(this.staged.entries()),
+        scripts: Object.fromEntries(draft.scripts.entries()),
+        streamSources: Object.fromEntries(draft.streams.entries()),
+        rules: Object.fromEntries(draft.rules.entries()),
+        stagedContexts: Object.fromEntries(draft.staged.entries()),
       }
       await mkdir(dirname(this.filePath), { recursive: true })
-      const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.tmp`
-      await writeFile(tmpPath, JSON.stringify(snapshot, null, 2), 'utf8')
-      await rename(tmpPath, this.filePath)
+      this.tmpSeq += 1
+      const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.${this.tmpSeq}.tmp`
+      try {
+        await writeFile(tmpPath, JSON.stringify(snapshot, null, 2), 'utf8')
+        await rename(tmpPath, this.filePath)
+      } catch (error: unknown) {
+        await unlink(tmpPath).catch(() => {})
+        throw error
+      }
+      // Commit to live in-memory maps strictly after atomic rename succeeds.
+      this.replaceMap(this.scripts, draft.scripts)
+      this.replaceMap(this.streams, draft.streams)
+      this.replaceMap(this.rules, draft.rules)
+      this.replaceMap(this.staged, draft.staged)
+      return result
     })
-    this.writeChain = job.catch(() => {})
+    this.writeChain = job.then(
+      () => {},
+      () => {},
+    )
     return job
+  }
+
+  private replaceMap<K, V>(target: Map<K, V>, next: Map<K, V>): void {
+    target.clear()
+    for (const [k, v] of next.entries()) {
+      target.set(k, v)
+    }
   }
 
   listScripts(): ScriptRecord[] {
@@ -101,17 +140,17 @@ export class JsonFileWakeupRepository implements WakeupRepository {
   }
 
   putScript(record: ScriptRecord): Promise<void> {
-    return this.persist(() => {
-      this.scripts.set(record.id, record)
+    return this.persist((draft) => {
+      draft.scripts.set(record.id, record)
+      return { changed: true, result: undefined }
     })
   }
 
-  async deleteScript(id: string): Promise<boolean> {
-    if (!this.scripts.has(id)) return false
-    await this.persist(() => {
-      this.scripts.delete(id)
+  deleteScript(id: string): Promise<boolean> {
+    return this.persist((draft) => {
+      const deleted = draft.scripts.delete(id)
+      return { changed: deleted, result: deleted }
     })
-    return true
   }
 
   listStreamSources(): StreamSourceRecord[] {
@@ -123,17 +162,17 @@ export class JsonFileWakeupRepository implements WakeupRepository {
   }
 
   putStreamSource(record: StreamSourceRecord): Promise<void> {
-    return this.persist(() => {
-      this.streams.set(record.id, record)
+    return this.persist((draft) => {
+      draft.streams.set(record.id, record)
+      return { changed: true, result: undefined }
     })
   }
 
-  async deleteStreamSource(id: string): Promise<boolean> {
-    if (!this.streams.has(id)) return false
-    await this.persist(() => {
-      this.streams.delete(id)
+  deleteStreamSource(id: string): Promise<boolean> {
+    return this.persist((draft) => {
+      const deleted = draft.streams.delete(id)
+      return { changed: deleted, result: deleted }
     })
-    return true
   }
 
   listRules(): RuleRecord[] {
@@ -145,17 +184,17 @@ export class JsonFileWakeupRepository implements WakeupRepository {
   }
 
   putRule(record: RuleRecord): Promise<void> {
-    return this.persist(() => {
-      this.rules.set(record.id, record)
+    return this.persist((draft) => {
+      draft.rules.set(record.id, record)
+      return { changed: true, result: undefined }
     })
   }
 
-  async deleteRule(id: string): Promise<boolean> {
-    if (!this.rules.has(id)) return false
-    await this.persist(() => {
-      this.rules.delete(id)
+  deleteRule(id: string): Promise<boolean> {
+    return this.persist((draft) => {
+      const deleted = draft.rules.delete(id)
+      return { changed: deleted, result: deleted }
     })
-    return true
   }
 
   listStagedContexts(scopeKey?: string): StagedContextRecord[] {
@@ -166,17 +205,20 @@ export class JsonFileWakeupRepository implements WakeupRepository {
   }
 
   putStagedContext(record: StagedContextRecord): Promise<void> {
-    return this.persist(() => {
-      this.staged.set(record.id, record)
+    return this.persist((draft) => {
+      draft.staged.set(record.id, record)
+      return { changed: true, result: undefined }
     })
   }
 
-  async deleteStagedContexts(ids: readonly string[]): Promise<void> {
-    if (ids.length === 0) return
-    await this.persist(() => {
+  deleteStagedContexts(ids: readonly string[]): Promise<void> {
+    if (ids.length === 0) return Promise.resolve()
+    return this.persist((draft) => {
+      let changed = false
       for (const id of ids) {
-        this.staged.delete(id)
+        if (draft.staged.delete(id)) changed = true
       }
+      return { changed, result: undefined }
     })
   }
 }

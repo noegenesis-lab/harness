@@ -15,26 +15,57 @@ export interface AgentApiClient {
   newConversation(prompt: string): Promise<{ readonly conversationId: string }>
 }
 
+const DEFAULT_AGENTAPI_TIMEOUT_MS = 30_000
+const MAX_PENDING_INJECTIONS_PER_CONVERSATION = 100
+
 function runCommandCapture(
   command: string,
   args: readonly string[],
-): Promise<{ readonly exitCode: number | null; readonly stdout: string; readonly stderr: string }> {
+  timeoutMs = DEFAULT_AGENTAPI_TIMEOUT_MS,
+): Promise<{
+  readonly exitCode: number | null
+  readonly stdout: string
+  readonly stderr: string
+  readonly timedOut: boolean
+}> {
   return new Promise((resolve) => {
     const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] })
     const out: Buffer[] = []
     const err: Buffer[] = []
+    let settled = false
+    let timedOut = false
+
+    const finish = (exitCode: number | null) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve({
+        exitCode,
+        stdout: Buffer.concat(out).toString('utf8'),
+        stderr: Buffer.concat(err).toString('utf8'),
+        timedOut,
+      })
+    }
+
+    const timer = setTimeout(() => {
+      if (settled) return
+      timedOut = true
+      child.kill('SIGTERM')
+      const hardKill = setTimeout(() => {
+        if (!settled) child.kill('SIGKILL')
+      }, 1_500)
+      hardKill.unref?.()
+    }, timeoutMs)
+    timer.unref?.()
+
     child.stdout.on('data', (c: Buffer) => out.push(c))
     child.stderr.on('data', (c: Buffer) => err.push(c))
     child.on('error', (e: Error) => {
       err.push(Buffer.from(e.message, 'utf8'))
-      resolve({ exitCode: null, stdout: '', stderr: Buffer.concat(err).toString('utf8') })
+      finish(null)
     })
     child.on('close', (code) => {
-      resolve({
-        exitCode: code,
-        stdout: Buffer.concat(out).toString('utf8'),
-        stderr: Buffer.concat(err).toString('utf8'),
-      })
+      finish(code)
     })
   })
 }
@@ -45,10 +76,20 @@ function runCommandCapture(
  * with optional HTTP fallback to `ConversationService/CreateConversation` for new conversations.
  */
 export class CliAgentApiClient implements AgentApiClient {
-  constructor(private readonly agentApiBin = process.env.AGENTAPI_BIN ?? 'agentapi') {}
+  constructor(
+    private readonly agentApiBin = process.env.AGENTAPI_BIN ?? 'agentapi',
+    private readonly timeoutMs = DEFAULT_AGENTAPI_TIMEOUT_MS,
+  ) {}
 
   async sendMessage(conversationId: string, prompt: string): Promise<void> {
-    const res = await runCommandCapture(this.agentApiBin, ['send-message', conversationId, prompt])
+    const res = await runCommandCapture(
+      this.agentApiBin,
+      ['send-message', conversationId, prompt],
+      this.timeoutMs,
+    )
+    if (res.timedOut) {
+      throw new Error(`agentapi send-message timed out after ${this.timeoutMs}ms`)
+    }
     if (res.exitCode !== 0) {
       throw new Error(
         `agentapi send-message failed (exit=${res.exitCode ?? 'null'}): ${res.stderr.trim() || res.stdout.trim()}`,
@@ -57,8 +98,12 @@ export class CliAgentApiClient implements AgentApiClient {
   }
 
   async newConversation(prompt: string): Promise<{ readonly conversationId: string }> {
-    const res = await runCommandCapture(this.agentApiBin, ['new-conversation', prompt])
-    if (res.exitCode === 0) {
+    const res = await runCommandCapture(
+      this.agentApiBin,
+      ['new-conversation', prompt],
+      this.timeoutMs,
+    )
+    if (!res.timedOut && res.exitCode === 0) {
       const text = res.stdout.trim()
       const parsedId = extractConversationId(text)
       return { conversationId: parsedId ?? `agy-new-${randomUUID().slice(0, 8)}` }
@@ -84,6 +129,7 @@ export class CliAgentApiClient implements AgentApiClient {
             'x-antigravity-csrf-token': csrfToken,
           },
           body: JSON.stringify(body),
+          signal: AbortSignal.timeout(this.timeoutMs),
         },
       )
       if (!response.ok) {
@@ -93,6 +139,9 @@ export class CliAgentApiClient implements AgentApiClient {
       return { conversationId: data.conversation?.id ?? `agy-new-${randomUUID().slice(0, 8)}` }
     }
 
+    if (res.timedOut) {
+      throw new Error(`agentapi new-conversation timed out after ${this.timeoutMs}ms`)
+    }
     throw new Error(
       `agentapi new-conversation failed (exit=${res.exitCode ?? 'null'}): ${res.stderr.trim() || res.stdout.trim()}`,
     )
@@ -145,6 +194,9 @@ export class AgySessionDispatcher implements SessionDispatcher {
       meta,
       createdAt: new Date().toISOString(),
     })
+    if (list.length > MAX_PENDING_INJECTIONS_PER_CONVERSATION) {
+      list.splice(0, list.length - MAX_PENDING_INJECTIONS_PER_CONVERSATION)
+    }
     this.pendingInjections.set(target.sessionId, list)
     return { delivered: true, sessionId: target.sessionId }
   }
@@ -188,13 +240,29 @@ export class AgySessionDispatcher implements SessionDispatcher {
       return { sessionId: created.conversationId }
     }
 
+    // Merge any undrained non-waking `inject` items queued while idle so they are delivered together.
+    const pending = this.drainPendingInjections(target.sessionId)
+    const combinedText =
+      pending.length === 0
+        ? text
+        : `${text}\n\n### Queued Non-Waking Context\n\n${pending.map((p) => p.text).join('\n\n')}`
+
     const capture = this.stopCaptures.get(target.sessionId)
     if (capture !== undefined) {
-      capture.push(text)
+      capture.push(combinedText)
       return { sessionId: target.sessionId }
     }
 
-    await this.agentApi.sendMessage(target.sessionId, text)
+    try {
+      await this.agentApi.sendMessage(target.sessionId, combinedText)
+    } catch (error: unknown) {
+      // Restore drained injections if sendMessage failed so context is not lost.
+      if (pending.length > 0) {
+        const existing = this.pendingInjections.get(target.sessionId) ?? []
+        this.pendingInjections.set(target.sessionId, [...pending, ...existing])
+      }
+      throw error
+    }
     return { sessionId: target.sessionId }
   }
 }

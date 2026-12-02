@@ -13,6 +13,13 @@ interface ParsedCron {
   readonly dayOfWeek: CronField
 }
 
+function parseStrictInt(raw: string, label: string): number {
+  if (!/^\d+$/.test(raw)) {
+    throw new Error(`Invalid cron integer "${raw}" in ${label}`)
+  }
+  return Number.parseInt(raw, 10)
+}
+
 function parseCronField(
   expr: string,
   min: number,
@@ -28,11 +35,15 @@ function parseCronField(
 
   const values = new Set<number>()
   for (const part of trimmed.split(',')) {
-    const [rangePart, stepPart] = part.split('/')
+    const slashParts = part.split('/')
+    if (slashParts.length > 2) {
+      throw new Error(`Invalid cron field segment "${part}"`)
+    }
+    const [rangePart, stepPart] = slashParts
     if (rangePart === undefined || rangePart.length === 0) {
       throw new Error(`Invalid cron field segment "${part}"`)
     }
-    const step = stepPart === undefined ? 1 : Number.parseInt(stepPart, 10)
+    const step = stepPart === undefined ? 1 : parseStrictInt(stepPart, `"${part}"`)
     if (!Number.isInteger(step) || step <= 0) {
       throw new Error(`Invalid cron step "${stepPart}"`)
     }
@@ -43,12 +54,16 @@ function parseCronField(
       start = min
       end = max
     } else if (rangePart.includes('-')) {
-      const [s, e] = rangePart.split('-')
+      const dashParts = rangePart.split('-')
+      if (dashParts.length !== 2) {
+        throw new Error(`Invalid cron range "${rangePart}"`)
+      }
+      const [s, e] = dashParts
       if (s === undefined || e === undefined) throw new Error(`Invalid cron range "${rangePart}"`)
-      start = Number.parseInt(s, 10)
-      end = Number.parseInt(e, 10)
+      start = parseStrictInt(s, `"${rangePart}"`)
+      end = parseStrictInt(e, `"${rangePart}"`)
     } else {
-      start = Number.parseInt(rangePart, 10)
+      start = parseStrictInt(rangePart, `"${part}"`)
       end = stepPart === undefined ? start : max
     }
 

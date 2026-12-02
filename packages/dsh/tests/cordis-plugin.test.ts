@@ -13,6 +13,7 @@ import type {
   DshToolDefinition,
   DshUserMessage,
 } from '../src/dsh-host-types.js'
+import { inject as dshInject } from '../src/index.js'
 
 const ALLOWED_SCHEMA_KEYS = new Set([
   'type',
@@ -232,6 +233,57 @@ describe('adapters/cordis-plugin & DSH contract compliance', () => {
       await cleanup()
     }
     expect(storageDomain.closed).toBe(true)
+    expect(registeredTools.size).toBe(0)
+  })
+
+  it('declares storageDomain in inject and prevents tool/listener leaks if disposed during open()', async () => {
+    expect(dshInject).toContain('storageDomain')
+
+    let resolveOpen: ((handle: DshStorageDomainHandle) => void) | undefined
+    let domainClosed = false
+    const registeredTools = new Map<string, DshToolDefinition>()
+    const cleanups: Array<() => void | Promise<void>> = []
+
+    const ctx: DshContext = {
+      agents: { get: () => undefined, list: () => [] },
+      tools: {
+        register(def) {
+          registeredTools.set(def.name, def)
+          return () => {
+            registeredTools.delete(def.name)
+          }
+        },
+      },
+      storageDomain: {
+        open() {
+          return new Promise<DshStorageDomainHandle>((resolve) => {
+            resolveOpen = resolve
+          })
+        },
+      },
+      effect(cb) {
+        const res = cb()
+        if (typeof res === 'function') cleanups.push(res)
+        return () => {}
+      },
+    }
+
+    const handle = mountCordisPlugin(ctx, { defaultScriptsDir: join(workDir, 'scripts') })
+    const teardownPromise = Promise.all(cleanups.map((fn) => fn()))
+
+    // Resolve storageDomain.open AFTER teardown has already started
+    resolveOpen?.({
+      table() {
+        throw new Error('unused')
+      },
+      async close() {
+        domainClosed = true
+      },
+    })
+
+    await expect(handle.ready).rejects.toThrow('disposed')
+    await teardownPromise
+    expect(domainClosed).toBe(true)
     expect(registeredTools.size).toBe(0)
   })
 })

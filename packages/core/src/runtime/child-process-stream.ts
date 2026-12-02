@@ -5,6 +5,8 @@ import type {
   StreamSpawnRequest,
 } from '../services/ports.js'
 
+const MAX_STREAM_LINE_CHARS = 1_048_576
+
 /**
  * Spawns generic foreground CLI streams (such as `qq-cli event watch --continuous`,
  * `lark-cli event consume`, `fswatch`, or custom scripts) with line-buffered stdout
@@ -24,6 +26,7 @@ export class ChildProcessStreamFactory implements StreamProcessFactory {
     })
 
     let buffer = ''
+    let discardingOversizedLine = false
     let exited = false
     let exitResolve: (() => void) | undefined
     const exitPromise = new Promise<void>((resolve) => {
@@ -32,11 +35,27 @@ export class ChildProcessStreamFactory implements StreamProcessFactory {
 
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (chunk: string) => {
-      buffer += chunk
+      if (discardingOversizedLine) {
+        const newlineIdx = chunk.indexOf('\n')
+        if (newlineIdx === -1) return
+        discardingOversizedLine = false
+        buffer = chunk.slice(newlineIdx + 1)
+      } else {
+        buffer += chunk
+      }
+
       const lines = buffer.split(/\r?\n/)
       buffer = lines.pop() ?? ''
       for (const line of lines) {
         request.onLine(line)
+      }
+
+      if (buffer.length > MAX_STREAM_LINE_CHARS) {
+        request.onStderr(
+          `[stream] dropped unterminated stdout line exceeding ${MAX_STREAM_LINE_CHARS} chars\n`,
+        )
+        buffer = ''
+        discardingOversizedLine = true
       }
     })
 

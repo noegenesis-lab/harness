@@ -160,4 +160,60 @@ describe('@noegenesis/harness-pi extension', () => {
     expect(reloaded.getRule('pi-watch')?.state).toEqual({ count: 4 })
     await mock2.emit('session_shutdown', { reason: 'quit' })
   })
+
+  it('tracks session_start/session_switch and isolates rules from cross-posting into another session', async () => {
+    const stateFilePath = join(workDir, 'pi-routing.json')
+    const scriptsDir = join(workDir, 'scripts')
+    const mock = createMockPiApi()
+
+    const service = await mountPiExtension(mock.api, {
+      stateFilePath,
+      defaultScriptsDir: scriptsDir,
+      defaultSessionId: 'pi-default',
+    }).ready
+
+    await mock.emit('session_start', {}, { sessionId: 'sess-A' })
+
+    await service.saveScript({
+      id: 'router-script',
+      name: 'Router',
+      kind: 'trigger',
+      content: `
+        const raw = await new Promise((r) => { let s = ''; process.stdin.on('data', c => s += c); process.stdin.on('end', () => r(s)); });
+        const input = JSON.parse(raw);
+        const mode = input.incomingEvents?.[0]?.payload?.mode ?? 'followup';
+        process.stdout.write(JSON.stringify({ action: mode, context: 'For sess-A', prompt: 'Wake sess-A' }));
+      `,
+    })
+
+    await service.putRule({
+      id: 'rule-a',
+      name: 'Rule A',
+      target: { kind: 'session', sessionId: 'sess-A' },
+      trigger: { ref: { kind: 'id', id: 'router-script' } },
+      drivers: [{ kind: 'event', source: 'ext' }],
+    })
+
+    // Switch Pi to a different session B
+    await mock.emit('session_switch', {}, { sessionId: 'sess-B' })
+
+    // Inject for sess-A while sess-B is active must degrade to stage (NOT leak into sess-B)
+    await service.ingestContextEvent({ source: 'ext', payload: { mode: 'inject' } })
+    expect(mock.messages).toHaveLength(0)
+    expect(service.getRule('rule-a')?.stagedContextCount).toBe(1)
+
+    // Followup for sess-A while sess-B is active must NOT wake sess-B
+    await service.ingestContextEvent({ source: 'ext', payload: { mode: 'followup' } })
+    expect(mock.userMessages).toHaveLength(0)
+    expect(service.getRule('rule-a')?.lastEvaluation?.ok).toBe(false)
+
+    // Switching back to sess-A delivers normally with the staged context!
+    await mock.emit('session_switch', {}, { sessionId: 'sess-A' })
+    await service.ingestContextEvent({ source: 'ext', payload: { mode: 'followup' } })
+    expect(mock.userMessages).toHaveLength(1)
+    expect(mock.userMessages[0]?.content).toContain('Wake sess-A')
+    expect(mock.userMessages[0]?.content).toContain('For sess-A')
+
+    await mock.emit('session_shutdown', { reason: 'quit' })
+  })
 })

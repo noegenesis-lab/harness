@@ -64,6 +64,7 @@ function extractNdjsonMeta(payload: unknown): { type?: string; dedupeKey?: strin
  */
 export class StreamSourceManager {
   private readonly entries = new Map<string, ManagedStreamEntry>()
+  private readonly opsById = new Map<string, Promise<void>>()
   private disposed = false
 
   constructor(
@@ -73,15 +74,33 @@ export class StreamSourceManager {
     private readonly logger: Logger,
   ) {}
 
-  async sync(record: StreamSourceRecord): Promise<void> {
-    if (this.disposed) return
-    await this.stop(record.id)
-    if (record.enabled) {
-      this.startEntry(record)
-    }
+  private serializeById(id: string, fn: () => Promise<void>): Promise<void> {
+    const prev = this.opsById.get(id) ?? Promise.resolve()
+    const next = prev.then(fn, fn)
+    const tracked = next.finally(() => {
+      if (this.opsById.get(id) === tracked) {
+        this.opsById.delete(id)
+      }
+    })
+    this.opsById.set(id, tracked)
+    return tracked
   }
 
-  async stop(id: string): Promise<void> {
+  sync(record: StreamSourceRecord): Promise<void> {
+    return this.serializeById(record.id, async () => {
+      if (this.disposed) return
+      await this.stopEntry(record.id)
+      if (record.enabled && !this.disposed) {
+        this.startEntry(record)
+      }
+    })
+  }
+
+  stop(id: string): Promise<void> {
+    return this.serializeById(id, () => this.stopEntry(id))
+  }
+
+  private async stopEntry(id: string): Promise<void> {
     const entry = this.entries.get(id)
     if (entry === undefined) return
     entry.stopping = true
@@ -104,8 +123,8 @@ export class StreamSourceManager {
 
   async stopAll(): Promise<void> {
     this.disposed = true
-    const ids = [...this.entries.keys()]
-    await Promise.all(ids.map((id) => this.stop(id)))
+    const ids = new Set<string>([...this.entries.keys(), ...this.opsById.keys()])
+    await Promise.all([...ids].map((id) => this.stop(id)))
   }
 
   getStatus(id: string): StreamSourceStatus {

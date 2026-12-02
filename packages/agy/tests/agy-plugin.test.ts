@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { AgentApiClient } from '../src/agy-dispatcher.js'
 import { startAgySidecar } from '../src/daemon.js'
 import { runPreInvocationHook, runStopHook } from '../src/hooks.js'
+import { type IpcRequester, IpcTimeoutError } from '../src/ipc.js'
 import { AgyMcpHandler } from '../src/mcp-server.js'
 
 function createMockAgentApi() {
@@ -201,5 +202,110 @@ describe('@noegenesis/harness-agy Sidecar + MCP + Hooks integration', () => {
       | undefined
     const text = fallbackResult?.content?.[0]?.text ?? ''
     expect(text).toContain('agy-event-rule')
+  })
+
+  it('prevents continuationActive stop-hook bypass, merges idle injections into followup, and avoids MCP double-execution on remote errors', async () => {
+    const paths = {
+      dataDir: workDir,
+      stateFilePath: join(workDir, 'state.json'),
+      scriptsDir: join(workDir, 'scripts'),
+      socketPath: join(workDir, 'wakeup.sock'),
+    }
+    const mockApi = createMockAgentApi()
+    const sidecar = await startAgySidecar({ paths, agentApi: mockApi.client })
+    const directIpc = sidecar.ipc.createDirectClient()
+
+    // 1. A turn_end rule that ALWAYS returns followup must NOT trigger agentapi when continuationActive === true
+    await sidecar.service.saveScript({
+      id: 'always-continue',
+      name: 'Always Continue',
+      kind: 'trigger',
+      content: `process.stdout.write(JSON.stringify({ action: 'followup', prompt: 'Keep going' }));`,
+    })
+    await sidecar.service.putRule({
+      id: 'loop-guard-rule',
+      name: 'Loop Guard Rule',
+      target: { kind: 'session', sessionId: 'conv-guard' },
+      trigger: { ref: { kind: 'id', id: 'always-continue' } },
+      drivers: [{ kind: 'turn_end' }],
+    })
+
+    const stopWhileContinuing = await runStopHook(
+      { conversationId: 'conv-guard', continuationActive: true },
+      { ipcClient: directIpc },
+    )
+    expect(stopWhileContinuing.decision).toBe('allow')
+    expect(mockApi.sentMessages).toHaveLength(0)
+
+    // 2. Idle non-waking `inject` that was never drained by PreInvocation merges into next followup
+    await sidecar.service.saveScript({
+      id: 'inject-then-wake',
+      name: 'Inject Then Wake',
+      kind: 'trigger',
+      content: `
+        const raw = await new Promise((r) => { let s = ''; process.stdin.on('data', c => s += c); process.stdin.on('end', () => r(s)); });
+        const input = JSON.parse(raw);
+        const mode = input.incomingEvents?.[0]?.payload?.mode ?? 'noop';
+        if (mode === 'inject') {
+          process.stdout.write(JSON.stringify({ action: 'inject', context: 'Idle FYI' }));
+        } else {
+          process.stdout.write(JSON.stringify({ action: 'followup', prompt: 'Main wakeup' }));
+        }
+      `,
+    })
+    await sidecar.service.putRule({
+      id: 'idle-merge-rule',
+      name: 'Idle Merge Rule',
+      target: { kind: 'session', sessionId: 'conv-idle' },
+      trigger: { ref: { kind: 'id', id: 'inject-then-wake' } },
+      drivers: [{ kind: 'event', source: 'idle' }],
+    })
+    await sidecar.service.ingestContextEvent({ source: 'idle', payload: { mode: 'inject' } })
+    expect(mockApi.sentMessages).toHaveLength(0)
+    await sidecar.service.ingestContextEvent({ source: 'idle', payload: { mode: 'followup' } })
+    expect(mockApi.sentMessages).toHaveLength(1)
+    expect(mockApi.sentMessages[0]?.prompt).toContain('Main wakeup')
+    expect(mockApi.sentMessages[0]?.prompt).toContain('Idle FYI')
+
+    // 3. MCP must NOT fall back to state.json on Sidecar remote errors or IPC timeouts
+    const mcp = new AgyMcpHandler({ paths, ipcClient: directIpc, defaultSessionId: 'conv-guard' })
+    const remoteErrResp = await mcp.handleMessage({
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'tools/call',
+      params: {
+        name: 'wakeup_rule_control',
+        arguments: { id: 'does-not-exist', action: 'pause' },
+      },
+    })
+    const remoteErrResult = remoteErrResp?.result as
+      | { isError?: boolean; content?: Array<{ text?: string }> }
+      | undefined
+    expect(remoteErrResult?.isError).toBe(true)
+    expect(remoteErrResult?.content?.[0]?.text).toContain('not found')
+
+    const timeoutClient: IpcRequester = {
+      async request() {
+        throw new IpcTimeoutError('timed out waiting for sidecar')
+      },
+    }
+    const timeoutMcp = new AgyMcpHandler({
+      paths,
+      ipcClient: timeoutClient,
+      defaultSessionId: 'conv-guard',
+    })
+    const timeoutResp = await timeoutMcp.handleMessage({
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'tools/call',
+      params: { name: 'wakeup_rule_list', arguments: {} },
+    })
+    const timeoutResult = timeoutResp?.result as
+      | { isError?: boolean; content?: Array<{ text?: string }> }
+      | undefined
+    expect(timeoutResult?.isError).toBe(true)
+    expect(timeoutResult?.content?.[0]?.text).toContain('timed out')
+
+    await sidecar.stop()
   })
 })

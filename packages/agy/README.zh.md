@@ -17,7 +17,13 @@
 
 ## 安装与启用
 
-1. 将 `@noegenesis/harness-agy` 安装到 Antigravity 插件目录（例如 `~/.gemini/config/plugins/noema-harness` 或工作区 `.agents/plugins/noema-harness`）。
+1. 安装 `@noegenesis/harness-agy`（确保其依赖 `@noegenesis/harness-core` 一并安装），并将包目录链接或放置到 Antigravity 插件目录（例如 `~/.gemini/config/plugins/noema-harness` 或工作区 `.agents/plugins/noema-harness`）：
+
+```bash
+npm install --prefix ~/.gemini/noema-harness-pkg @noegenesis/harness-agy
+ln -s ~/.gemini/noema-harness-pkg/node_modules/@noegenesis/harness-agy ~/.gemini/config/plugins/noema-harness
+```
+
 2. 在 `~/.gemini/config/config.json` 中启用 Sidecars：
 
 ```json

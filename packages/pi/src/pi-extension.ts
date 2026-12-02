@@ -1,6 +1,7 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
+  type CanonicalToolSpec,
   ChildProcessScriptRunner,
   ChildProcessStreamFactory,
   createWakeupToolSpecs,
@@ -51,6 +52,13 @@ export function mountPiExtension(
 ): PiExtensionHandle {
   let activeSessionId = options.defaultSessionId ?? 'pi-session'
   let serviceInstance: WakeupService | undefined
+  let cachedToolSpecs: Map<string, CanonicalToolSpec> | undefined
+
+  const syncSessionId = (ctx?: PiExtensionContext) => {
+    if (ctx?.sessionId !== undefined && ctx.sessionId.length > 0) {
+      activeSessionId = ctx.sessionId
+    }
+  }
 
   const dispatcher = new PiSessionDispatcher(pi, () => activeSessionId)
   const scriptsDir = options.defaultScriptsDir ?? defaultPiScriptsDir()
@@ -70,6 +78,7 @@ export function mountPiExtension(
       ...(options.logger === undefined ? {} : { logger: options.logger }),
     })
     serviceInstance = service
+    cachedToolSpecs = new Map(createWakeupToolSpecs(service).map((s) => [s.name, s]))
     await service.start()
     return service
   })()
@@ -83,11 +92,9 @@ export function mountPiExtension(
       description: template.description,
       parameters: template.parameters,
       async execute(_toolCallId, params, signal, _onUpdate, ctx?: PiExtensionContext) {
-        if (ctx?.sessionId !== undefined && ctx.sessionId.length > 0) {
-          activeSessionId = ctx.sessionId
-        }
-        const service = await ready
-        const liveSpec = createWakeupToolSpecs(service).find((s) => s.name === template.name)
+        syncSessionId(ctx)
+        await ready
+        const liveSpec = cachedToolSpecs?.get(template.name)
         if (liveSpec === undefined) {
           throw new Error(`Tool "${template.name}" unavailable`)
         }
@@ -103,10 +110,16 @@ export function mountPiExtension(
     })
   }
 
+  pi.on('session_start', (_event, ctx) => {
+    syncSessionId(ctx)
+  })
+
+  pi.on('session_switch', (_event, ctx) => {
+    syncSessionId(ctx)
+  })
+
   pi.on('agent_end', async (_event, ctx) => {
-    if (ctx?.sessionId !== undefined && ctx.sessionId.length > 0) {
-      activeSessionId = ctx.sessionId
-    }
+    syncSessionId(ctx)
     const service = serviceInstance ?? (await ready.catch(() => undefined))
     if (service !== undefined) {
       await service.onSessionTurnEnd(activeSessionId)
@@ -126,11 +139,17 @@ export function mountPiExtension(
 /** Create a customized Pi extension function with explicit options. */
 export function createPiWakeupExtension(options: PiWakeupExtensionOptions = {}) {
   return function piWakeupExtension(pi: PiExtensionAPI): void {
-    void mountPiExtension(pi, options)
+    const { ready } = mountPiExtension(pi, options)
+    ready.catch((error: unknown) => {
+      options.logger?.error(
+        `[noema-harness] Pi extension startup failed: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    })
   }
 }
 
 /** Default Pi Coding Agent extension entry point. */
 export default function piWakeupExtension(pi: PiExtensionAPI): void {
-  void mountPiExtension(pi)
+  const { ready } = mountPiExtension(pi)
+  ready.catch(() => {})
 }

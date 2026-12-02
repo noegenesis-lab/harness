@@ -49,9 +49,8 @@ export function checkWakeupActionGuards(
   const limits = rule.limits
   if (limits === undefined) return { allowed: true }
 
-  const recentWakeups = pruneHourlyWakeups(rule.wakeupTimestamps, nowMs)
-
-  const lastTimestamp = recentWakeups[recentWakeups.length - 1]
+  const validWakeups = sortValidWakeups(rule.wakeupTimestamps)
+  const lastTimestamp = validWakeups[validWakeups.length - 1]
   if (limits.cooldownMs !== undefined && lastTimestamp !== undefined) {
     const lastMs = Date.parse(lastTimestamp)
     if (Number.isFinite(lastMs) && nowMs - lastMs < limits.cooldownMs) {
@@ -59,6 +58,7 @@ export function checkWakeupActionGuards(
     }
   }
 
+  const recentWakeups = pruneHourlyWakeups(validWakeups, nowMs)
   if (limits.maxWakeupsPerHour !== undefined && recentWakeups.length >= limits.maxWakeupsPerHour) {
     return { allowed: false, reason: 'max_wakeups_per_hour' }
   }
@@ -66,15 +66,30 @@ export function checkWakeupActionGuards(
   return { allowed: true }
 }
 
-/** Keep only wakeup timestamps within the trailing 1-hour window (sorted ascending). */
-export function pruneHourlyWakeups(timestamps: readonly string[], nowMs: number): string[] {
-  const cutoff = nowMs - ONE_HOUR_MS
+function sortValidWakeups(timestamps: readonly string[]): string[] {
+  return timestamps
+    .filter((iso) => Number.isFinite(Date.parse(iso)))
+    .sort((a, b) => Date.parse(a) - Date.parse(b))
+}
+
+/** Keep only wakeup timestamps within the trailing retention window (sorted ascending). */
+export function pruneWakeupTimestamps(
+  timestamps: readonly string[],
+  nowMs: number,
+  retentionMs: number,
+): string[] {
+  const cutoff = nowMs - Math.max(ONE_HOUR_MS, retentionMs)
   return timestamps
     .filter((iso) => {
       const ms = Date.parse(iso)
       return Number.isFinite(ms) && ms > cutoff
     })
     .sort((a, b) => Date.parse(a) - Date.parse(b))
+}
+
+/** Keep only wakeup timestamps within the trailing 1-hour window (sorted ascending). */
+export function pruneHourlyWakeups(timestamps: readonly string[], nowMs: number): string[] {
+  return pruneWakeupTimestamps(timestamps, nowMs, ONE_HOUR_MS)
 }
 
 /** Check whether consecutive script failures reached an explicitly configured pause threshold. */
