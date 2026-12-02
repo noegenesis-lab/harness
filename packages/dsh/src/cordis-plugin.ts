@@ -57,10 +57,16 @@ export function mountCordisPlugin(
   config: WakeupPluginConfig = {},
 ): CordisPluginHandle {
   const logger = createCordisLogger(ctx)
-  const dispatcher = new DshSessionDispatcher(
-    ctx.agents,
-    ctx.sessionController ?? (ctx.get?.('sessionController') as DshSessionController | undefined),
-  )
+  // Never read un-injected `ctx.sessionController` directly on a strict Cordis Context proxy;
+  // use `ctx.get('sessionController')` for initial lookup and `ctx.inject(['sessionController'], ...)`
+  // for reactive lifecycle binding.
+  const initialController =
+    ctx.get !== undefined
+      ? (ctx.get('sessionController') as DshSessionController | undefined)
+      : ctx.inject === undefined
+        ? ctx.sessionController
+        : undefined
+  const dispatcher = new DshSessionDispatcher(ctx.agents, initialController)
 
   if (ctx.inject !== undefined) {
     ctx.inject(['sessionController'], (webCtx) => {
@@ -76,6 +82,7 @@ export function mountCordisPlugin(
   let domainHandle: DshStorageDomainHandle | undefined
   let serviceInstance: WakeupService | undefined
   let unregisterTools: (() => void) | undefined
+  let disposeWakeupProvide: (() => void) | undefined
   let disposed = false
   const eventUnsubscribers: Array<() => void> = []
   const pendingTurnEndSessions = new Set<string>()
@@ -124,7 +131,9 @@ export function mountCordisPlugin(
     }
 
     serviceInstance = service
-    ;(ctx as unknown as Record<string, unknown>).wakeup = service
+    if (ctx.provide !== undefined) {
+      disposeWakeupProvide = ctx.provide('wakeup', service)
+    }
 
     unregisterTools = registerWakeupTools(ctx.tools, service)
 
@@ -173,9 +182,8 @@ export function mountCordisPlugin(
         await domainHandle.close()
         domainHandle = undefined
       }
-      if ((ctx as unknown as Record<string, unknown>).wakeup === activeService) {
-        delete (ctx as unknown as Record<string, unknown>).wakeup
-      }
+      disposeWakeupProvide?.()
+      disposeWakeupProvide = undefined
     },
     'noema-harness lifecycle',
   )
