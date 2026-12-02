@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300" fill="none">
+  <defs>
+    <linearGradient id="nh-gate-grad" x1="250" y1="68" x2="386" y2="232" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#0F766E"/>
+    </linearGradient>
+    <linearGradient id="nh-agent-grad" x1="490" y1="74" x2="582" y2="166" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Left: Passive External Context Inputs (Chat / Mail / Timer) -->
+  <rect x="44" y="48" width="112" height="54" rx="12" fill="#F8FAFC" stroke="#94A3B8" stroke-width="2"/>
+  <rect x="64" y="64" width="32" height="22" rx="6" fill="#DBEAFE" stroke="#2563EB" stroke-width="2"/>
+  <path d="M72 86L68 92L79 86" fill="#DBEAFE" stroke="#2563EB" stroke-width="2" stroke-linejoin="round"/>
+  <line x1="108" y1="70" x2="140" y2="70" stroke="#64748B" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="108" y1="80" x2="132" y2="80" stroke="#94A3B8" stroke-width="2.5" stroke-linecap="round"/>
+
+  <rect x="44" y="123" width="112" height="54" rx="12" fill="#F8FAFC" stroke="#94A3B8" stroke-width="2"/>
+  <rect x="64" y="138" width="32" height="24" rx="5" fill="#CCFBF1" stroke="#0F766E" stroke-width="2"/>
+  <path d="M66 141L80 152L94 141" stroke="#0F766E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="108" y1="145" x2="140" y2="145" stroke="#64748B" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="108" y1="155" x2="130" y2="155" stroke="#94A3B8" stroke-width="2.5" stroke-linecap="round"/>
+
+  <rect x="44" y="198" width="112" height="54" rx="12" fill="#F8FAFC" stroke="#94A3B8" stroke-width="2"/>
+  <circle cx="80" cy="225" r="13" fill="#FEF3C7" stroke="#D97706" stroke-width="2"/>
+  <path d="M80 218V225L85 228" stroke="#D97706" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="108" y1="220" x2="140" y2="220" stroke="#64748B" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="108" y1="230" x2="128" y2="230" stroke="#94A3B8" stroke-width="2.5" stroke-linecap="round"/>
+
+  <!-- Dashed passive ingress arrows into the Rule Gate -->
+  <path d="M156 75C194 75 204 128 242 138" stroke="#64748B" stroke-width="2.2" stroke-dasharray="5 5" stroke-linecap="round"/>
+  <path d="M156 150H242" stroke="#64748B" stroke-width="2.2" stroke-dasharray="5 5" stroke-linecap="round"/>
+  <path d="M156 225C194 225 204 172 242 162" stroke="#64748B" stroke-width="2.2" stroke-dasharray="5 5" stroke-linecap="round"/>
+  <path d="M235 144L244 150L235 156" stroke="#64748B" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Center: Reusable Persistent Rule Script Gate -->
+  <rect x="250" y="66" width="138" height="168" rx="18" fill="url(#nh-gate-grad)"/>
+  <!-- Code chevrons representing agent-authored scripts -->
+  <path d="M300 108L286 122L300 136" stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M338 108L352 122L338 136" stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="324" y1="104" x2="314" y2="140" stroke="#BAE6FD" stroke-width="2.8" stroke-linecap="round"/>
+  <!-- Persistent state cylinder inside the gate -->
+  <ellipse cx="319" cy="168" rx="28" ry="8" fill="#E0F2FE" fill-opacity="0.92"/>
+  <path d="M291 168V194C291 198.4 303.5 202 319 202C334.5 202 347 198.4 347 194V168" stroke="#E0F2FE" stroke-width="2.4" fill="#0F172A" fill-opacity="0.18"/>
+  <path d="M291 181C291 185.4 303.5 189 319 189C334.5 189 347 185.4 347 181" stroke="#BAE6FD" stroke-width="2"/>
+
+  <!-- Top path: Rule-gated Followup Wakeup (Solid highlight + spark) -->
+  <path d="M388 122H474" stroke="#2563EB" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M465 114L476 122L465 130" stroke="#2563EB" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="431" cy="122" r="11" fill="#FEF3C7" stroke="#D97706" stroke-width="2.2"/>
+  <path d="M432 115L427 123H432L430 129L436 121H431L432 115Z" fill="#D97706"/>
+
+  <!-- Right Top: Agent Core awakened by Followup -->
+  <circle cx="536" cy="122" r="46" fill="#EFF6FF" stroke="#93C5FD" stroke-width="2" stroke-dasharray="6 4"/>
+  <circle cx="536" cy="122" r="32" fill="url(#nh-agent-grad)"/>
+  <circle cx="536" cy="122" r="12" fill="#FFFFFF"/>
+  <circle cx="536" cy="122" r="5" fill="#2563EB"/>
+
+  <!-- Bottom path: Non-waking Staged / Injected Context -->
+  <path d="M388 192C424 192 434 218 476 218" stroke="#64748B" stroke-width="2.2" stroke-dasharray="5 5" stroke-linecap="round"/>
+  <path d="M468 212L477 218L468 224" stroke="#64748B" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Right Bottom: Staged Context Stack (Silent, merges on next wakeup) -->
+  <rect x="486" y="192" width="100" height="52" rx="12" fill="#F8FAFC" stroke="#94A3B8" stroke-width="2"/>
+  <line x1="504" y1="209" x2="568" y2="209" stroke="#64748B" stroke-width="2.8" stroke-linecap="round"/>
+  <line x1="504" y1="219" x2="556" y2="219" stroke="#94A3B8" stroke-width="2.8" stroke-linecap="round"/>
+  <line x1="504" y1="229" x2="544" y2="229" stroke="#CBD5E1" stroke-width="2.8" stroke-linecap="round"/>
+  <!-- Merge arrow from Staged Context up into Agent Core on wakeup -->
+  <path d="M536 192V172" stroke="#0F766E" stroke-width="2.4" stroke-dasharray="3 4" stroke-linecap="round"/>
+  <path d="M531 178L536 171L541 178" stroke="#0F766E" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
