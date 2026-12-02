@@ -1,0 +1,17 @@
+# Changelog
+
+<!-- semifold:release version=0.1.0 -->
+## v0.1.0
+
+### Bug Fixes
+
+- [`bb23105`](https://github.com/noegenesis-lab/harness/commit/bb23105974007709c93c2877f916507d5acb4157): Harden core wakeup orchestration, atomic storage, and DSH/Pi/Antigravity host adapters: - Prevent 0ms infinite retry loops on dispatch failures by recording evaluation errors and advancing `nextRunAt`. - Preserve wakeup timestamps across `cooldownMs > 1h`, validate `limits`/`cron`/`once` schemas upfront, serialize `StreamSourceManager.sync` per stream, cap child-process stderr/stream line buffers, and commit `JsonFileWakeupRepository` state only after atomic rename. - Declare `storageDomain` in DSH Cordis `inject`, fix disposal races during async `storageDomain.open()`, deduplicate same-tick `turn/end` events, and handle startup rejections cleanly. - Track Pi `session_start`/`session_switch` events and prevent cross-session dispatch or unsupported `target.kind === 'new'` routing. - Fix Antigravity `Stop` hook `continuationActive` bypass and 12s IPC timeout with disconnect fallback, restrict MCP offline fallback strictly to IPC transport errors, add `agentapi` execution timeouts, merge idle `inject` items into followups, and use `${PLUGIN_ROOT}` in `mcp_config.json`. ([#4](https://github.com/noegenesis-lab/harness/pull/4) by @fu050409)
+
+### Chores
+
+- [`7397b92`](https://github.com/noegenesis-lab/harness/commit/7397b928b9f9d2a0d52ae50c6a0b356503f35e38): Add official Pi package manifest (`pi.extensions` and `pi-package` keyword) for one-line `pi install npm:@noegenesis/harness-pi`, standardize `author`/`engines`/`LICENSE` metadata across all packages, and configure Semifold CD for tokenless npm OIDC Trusted Publishing on Node 24 / npm 11.5.1+. ([#5](https://github.com/noegenesis-lab/harness/pull/5) by @fu050409)
+
+### New Features
+
+- [`58b2a17`](https://github.com/noegenesis-lab/harness/commit/58b2a17f1e8bd48644b07a0a2bb7c4bd38d973b5): Add @noegenesis/harness-agy for Google Antigravity (Sidecar daemon, Unix socket IPC, stdio MCP server, PreInvocation/Stop hooks, and agentapi dispatcher) and add MIT license metadata across all packages. ([#3](https://github.com/noegenesis-lab/harness/pull/3) by @fu050409)
+<!-- semifold:release:end -->
