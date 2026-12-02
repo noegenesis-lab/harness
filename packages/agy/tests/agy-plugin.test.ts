@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { AgentApiClient } from '../src/agy-dispatcher.js'
 import { startAgySidecar } from '../src/daemon.js'
 import { runPreInvocationHook, runStopHook } from '../src/hooks.js'
-import { type IpcRequester, IpcTimeoutError } from '../src/ipc.js'
+import { type IpcRequester, IpcTimeoutError, IpcTransportError } from '../src/ipc.js'
 import { AgyMcpHandler } from '../src/mcp-server.js'
 
 function createMockAgentApi() {
@@ -307,5 +307,100 @@ describe('@noegenesis/harness-agy Sidecar + MCP + Hooks integration', () => {
     expect(timeoutResult?.content?.[0]?.text).toContain('timed out')
 
     await sidecar.stop()
+  })
+
+  it('starts an embedded daemon automatically when embeddedDaemon is enabled and no external Sidecar is reachable, and skips when external Sidecar is live', async () => {
+    const paths = {
+      dataDir: workDir,
+      stateFilePath: join(workDir, 'embedded-state.json'),
+      scriptsDir: join(workDir, 'embedded-scripts'),
+      socketPath: join(workDir, 'embedded-wakeup.sock'),
+    }
+
+    // 1. No external Sidecar -> embedded daemon starts and runs rules + agentapi wakeups!
+    const offlineProbe: IpcRequester = {
+      async request() {
+        throw new IpcTransportError('connect ENOENT', 'ENOENT')
+      },
+    }
+    const mockApi = createMockAgentApi()
+    const embeddedMcp = new AgyMcpHandler({
+      paths,
+      ipcClient: offlineProbe,
+      embeddedDaemon: true,
+      defaultSessionId: 'conv-cli',
+      agentApi: mockApi.client,
+    })
+
+    const embeddedHandle = await embeddedMcp.ensureDaemon()
+    expect(embeddedHandle).toBeDefined()
+    if (embeddedHandle === undefined) {
+      throw new Error('Expected embedded daemon handle')
+    }
+
+    await embeddedMcp.handleMessage({
+      jsonrpc: '2.0',
+      id: 20,
+      method: 'tools/call',
+      params: {
+        name: 'wakeup_script_manage',
+        arguments: {
+          action: 'save',
+          id: 'cli-ping',
+          name: 'CLI Ping',
+          kind: 'trigger',
+          content: `process.stdout.write(JSON.stringify({ action: 'followup', prompt: 'Hello from embedded agy CLI daemon!' }));`,
+        },
+      },
+    })
+    await embeddedMcp.handleMessage({
+      jsonrpc: '2.0',
+      id: 21,
+      method: 'tools/call',
+      params: {
+        name: 'wakeup_rule_put',
+        arguments: {
+          id: 'cli-ping-rule',
+          name: 'CLI Ping Rule',
+          trigger: { ref: { kind: 'id', id: 'cli-ping' } },
+          drivers: [{ kind: 'turn_end' }],
+        },
+      },
+    })
+    await embeddedMcp.handleMessage({
+      jsonrpc: '2.0',
+      id: 22,
+      method: 'tools/call',
+      params: {
+        name: 'wakeup_rule_control',
+        arguments: { id: 'cli-ping-rule', action: 'run_now' },
+      },
+    })
+
+    expect(mockApi.sentMessages).toHaveLength(1)
+    expect(mockApi.sentMessages[0]?.conversationId).toBe('conv-cli')
+    expect(mockApi.sentMessages[0]?.prompt).toContain('Hello from embedded agy CLI daemon!')
+
+    // 2. When an external Sidecar IS reachable, embeddedDaemon stays a pure proxy (no duplicate daemon)
+    const proxyMcp = new AgyMcpHandler({
+      paths,
+      ipcClient: embeddedHandle.ipc.createDirectClient(),
+      embeddedDaemon: true,
+      defaultSessionId: 'conv-cli',
+    })
+    expect(await proxyMcp.ensureDaemon()).toBeUndefined()
+    const listResp = await proxyMcp.handleMessage({
+      jsonrpc: '2.0',
+      id: 23,
+      method: 'tools/call',
+      params: { name: 'wakeup_rule_list', arguments: {} },
+    })
+    const listText =
+      (listResp?.result as { content?: Array<{ text?: string }> } | undefined)?.content?.[0]
+        ?.text ?? ''
+    expect(listText).toContain('cli-ping-rule')
+
+    await proxyMcp.close()
+    await embeddedMcp.close()
   })
 })

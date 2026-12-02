@@ -8,12 +8,12 @@ Built strictly on Antigravity's official customization primitives—**Sidecar**,
 
 ## How It Works in Antigravity
 
-- **Sidecar daemon** (`sidecars/wakeup-daemon/sidecar.json`): Runs persistently alongside Antigravity, hosting the rule scheduler, managed foreground CLI streams (`ndjson`/`line`), atomic JSON state (`$PLUGIN_DATA/state.json`), and a local Unix socket (`$PLUGIN_DATA/wakeup.sock`).
-- **MCP Server** (`mcp_config.json`): Exposes the six `wakeup_*` tools over stdio and forwards calls to the Sidecar over local IPC (automatically falling back to direct state-file access if the Sidecar is not running).
+- **Sidecar daemon** (`sidecars/wakeup-daemon/sidecar.json`): In **Antigravity App**, runs persistently alongside Antigravity, hosting the rule scheduler, managed foreground CLI streams (`ndjson`/`line`), atomic JSON state (`$PLUGIN_DATA/state.json`), and a local Unix socket (`$PLUGIN_DATA/wakeup.sock`).
+- **MCP Server with Embedded Fallback** (`mcp_config.json`): Exposes the six `wakeup_*` tools over stdio and forwards calls to the external Sidecar over local IPC. In **`agy` CLI** (where Antigravity does not auto-launch plugin Sidecars), the MCP server automatically detects that no external Sidecar is running and hosts the embedded wakeup daemon + `wakeup.sock` in-process so timers, managed streams, Hooks, and `agentapi` wakeups work out of the box.
 - **Hooks** (`hooks.json`):
-  - `PreInvocation`: Drains non-waking `inject` context queued by the Sidecar and injects it as `injectSteps` before the next model step.
-  - `Stop`: Notifies the Sidecar of `turn_end`; if a `turn_end` rule decides to continue, returns `{ "decision": "continue", "reason": "..." }` inline.
-- **Background Followups (`agentapi`)**: When a timer or stream rule triggers `followup` / `steer`, the Sidecar wakes the target conversation via `agentapi send-message` or opens a fresh conversation via `agentapi new-conversation`.
+  - `PreInvocation`: Drains non-waking `inject` context queued by the daemon and injects it as `injectSteps` before the next model step.
+  - `Stop`: Notifies the daemon of `turn_end`; if a `turn_end` rule decides to continue, returns `{ "decision": "continue", "reason": "..." }` inline.
+- **Background Followups (`agentapi`)**: When a timer or stream rule triggers `followup` / `steer`, the daemon wakes the target conversation via `agentapi send-message` or opens a fresh conversation via `agentapi new-conversation`.
 
 ## Installation
 
@@ -24,17 +24,21 @@ npm install --prefix ~/.gemini/noema-harness-pkg @noegenesis/harness-agy
 ln -s ~/.gemini/noema-harness-pkg/node_modules/@noegenesis/harness-agy ~/.gemini/config/plugins/noema-harness
 ```
 
-2. Ensure Sidecars are enabled in `~/.gemini/config/config.json`:
+2. **(Antigravity App only)** Enable the plugin Sidecar in `~/.gemini/config/config.json`:
 
 ```json
 {
   "sidecars": {
-    "enabled": true
+    "noema-harness/wakeup-daemon": {
+      "enabled": true
+    }
   }
 }
 ```
 
-3. Restart Antigravity or reload plugins to activate the Sidecar, MCP server, and Hooks.
+*(In **`agy` CLI**, no `config.json` change is required—the MCP server automatically runs an embedded wakeup daemon when no external Sidecar is active.)*
+
+3. Restart Antigravity or reload plugins to activate the MCP tools, Hooks, and daemon.
 
 ## Agent Tools
 
@@ -52,7 +56,8 @@ Exposes the same six tools as the DSH and Pi packages via MCP:
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `NOEMA_WAKEUP_DATA_DIR` | `$PLUGIN_DATA` or `~/.gemini/noema-wakeup` | Directory holding `state.json`, `wakeup.sock`, and default scripts. |
-| `NOEMA_WAKEUP_PAUSED` | `false` | Set to `1` or `true` to pause all automatic timers and streams in the Sidecar. |
+| `NOEMA_WAKEUP_PAUSED` | `false` | Set to `1` or `true` to pause all automatic timers and streams in the daemon. |
+| `NOEMA_WAKEUP_EMBEDDED_SIDECAR` | `true` | Set to `0` or `false` to prevent the MCP server from starting an embedded daemon when no external Sidecar is running. |
 | `AGENTAPI_BIN` | `agentapi` | Override path to Antigravity's `agentapi` executable. |
 
 ## Notes on Antigravity Semantics
