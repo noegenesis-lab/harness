@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.1.2 -->
+## v0.1.2
+
+### New Features
+
+- [`9352d01`](https://github.com/noegenesis-lab/harness/commit/9352d0197cbe5d1a020b7bd35d63539371adb25a): Automatically start an embedded wakeup daemon (`WakeupService` + `wakeup.sock`) inside the MCP server when no external Antigravity Sidecar is running—enabling timers, managed CLI streams, `PreInvocation`/`Stop` hooks, and `agentapi` wakeups out of the box in `agy` CLI—and update `README*.md` to match the official per-sidecar `config.json` schema. ([#10](https://github.com/noegenesis-lab/harness/pull/10) by @fu050409)
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.1.1 -->
 ## v0.1.1
 
