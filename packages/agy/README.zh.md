@@ -9,11 +9,21 @@
 ## 在 Antigravity 中的协作架构
 
 - **Sidecar 守护进程**（`sidecars/wakeup-daemon/sidecar.json`）：在 **Antigravity App** 中由宿主自动拉起并维护生命周期，承载规则调度器、托管前台流源（`ndjson`/`line`）、原子 JSON 持久化状态（`$PLUGIN_DATA/state.json`）及本地 Unix Socket（`$PLUGIN_DATA/wakeup.sock`）。
-- **MCP Server + 内嵌守护回退**（`mcp_config.json`）：通过 stdio 向智能体暴露统一的 6 个 `wakeup_*` 工具，优先经本地 IPC 转发给外部 Sidecar。在 **`agy` CLI**（不自动托管插件 Sidecar）中，MCP Server 启动后检测到无外部 Sidecar 时会自动在进程内拉起常驻守护与 `wakeup.sock`，让定时巡检、托管流源、Hooks 与 `agentapi` 唤醒开箱即用。
+- **MCP Server + 内嵌守护回退**（`mcp_config.json`）：通过 stdio 向智能体暴露统一的 6 个 `wakeup_*` 工具，优先经本地 IPC 转发给外部 Sidecar。在 **`agy` CLI**（不自动托管插件 Sidecar）中，MCP Server 启动后检测到无外部 Sidecar 时会自动在进程内拉起常驻守护与 `wakeup.sock`，让定时巡检、托管流源与 Hooks 开箱即用。
 - **Hooks**（`hooks.json`）：
-  - `PreInvocation`：在下次模型推理前拉取守护进程中排队的非唤醒 `inject` 上下文，通过 `injectSteps` 注入。
-  - `Stop`：在回合结束前触发 `turn_end` 规则评估，命中时直接返回 `{ "decision": "continue", "reason": "..." }` 实现同轮续跑。
-- **后台唤醒（`agentapi`）**：当定时或流源规则触发 `followup` / `steer` 时，守护进程调用 `agentapi send-message` 唤醒指定会话，或调用 `agentapi new-conversation` 新建会话处理。
+  - `PreInvocation`：自动记录当前活跃会话 ID，并在下次模型推理前拉取守护进程中排队的非唤醒 `inject` 上下文，通过 `injectSteps` 注入。
+  - `Stop`：在回合结束前触发 `turn_end` 规则评估，命中且非用户主动取消时直接返回 `{ "decision": "continue", "reason": "..." }` 实现同轮续跑。
+- **后台唤醒（`agentapi`）**：在 **Antigravity App Sidecar** 环境中（由宿主注入 `ANTIGRAVITY_LS_ADDRESS`），当定时或流源规则在空闲态触发 `followup` / `steer` 时，守护进程调用 `agentapi send-message` 唤醒指定会话，或调用 `agentapi new-conversation` 新建会话处理。
+
+## Antigravity App 与 `agy` CLI 能力对照
+
+| 能力 | Antigravity App（启用 Sidecar） | `agy` CLI（MCP 内嵌守护） |
+| --- | --- | --- |
+| 全部 6 个 `wakeup_*` MCP 工具与 `wakeup_rule_test` | 支持 | 支持 |
+| 定时、Cron 与托管流源（`noop` / `stage` / `inject`） | 支持 | 支持（CLI 会话存活期间） |
+| 非唤醒上下文注入（`PreInvocation` Hook） | 支持 | 支持 |
+| 回合结束自主续跑（`turn_end` + `Stop` Hook） | 支持 | 支持 |
+| 空闲态后台主动唤醒（`agentapi`） | 支持 | 不支持（`agy` CLI 对 MCP 子进程隔离 `ANTIGRAVITY_LS_ADDRESS`） |
 
 ## 安装与启用
 
@@ -58,7 +68,7 @@ ln -s ~/.gemini/noema-harness-pkg/node_modules/@noegenesis/harness-agy ~/.gemini
 | `NOEMA_WAKEUP_DATA_DIR` | `$PLUGIN_DATA` 或 `~/.gemini/noema-wakeup` | 存放 `state.json`、`wakeup.sock` 与缺省脚本目录。 |
 | `NOEMA_WAKEUP_PAUSED` | `false` | 设为 `1` 或 `true` 时暂停守护进程内全部自动定时与流源。 |
 | `NOEMA_WAKEUP_EMBEDDED_SIDECAR` | `true` | 设为 `0` 或 `false` 时禁止 MCP Server 在无外部 Sidecar 时自动内嵌启动守护进程。 |
-| `AGENTAPI_BIN` | `agentapi` | 覆盖 `agentapi` 可执行文件路径。 |
+| `AGENTAPI_BIN` | 自动探测（`ANTIGRAVITY_AGENTAPI_EXE`、`~/.gemini/antigravity*/bin/agentapi` 或 `PATH`） | 覆盖 `agentapi` 可执行文件路径。 |
 
 ## Antigravity 平台语义说明
 

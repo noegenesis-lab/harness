@@ -1,8 +1,12 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { AgentApiClient } from '../src/agy-dispatcher.js'
+import {
+  type AgentApiClient,
+  CliAgentApiClient,
+  resolveAgentApiBin,
+} from '../src/agy-dispatcher.js'
 import { startAgySidecar } from '../src/daemon.js'
 import { runPreInvocationHook, runStopHook } from '../src/hooks.js'
 import { type IpcRequester, IpcTimeoutError, IpcTransportError } from '../src/ipc.js'
@@ -402,5 +406,134 @@ describe('@noegenesis/harness-agy Sidecar + MCP + Hooks integration', () => {
 
     await proxyMcp.close()
     await embeddedMcp.close()
+  })
+
+  it('resolves agentapi executable precedence, reports missing ANTIGRAVITY_LS_ADDRESS clearly, tracks last seen conversation from hooks, and respects USER_CANCELED stop hooks', async () => {
+    // 1. resolveAgentApiBin precedence
+    const home = '/fake/home'
+    const cliBin = join(home, '.gemini', 'antigravity-cli', 'bin', 'agentapi')
+    const appDataBin = join('/fake/appdata', 'bin', 'agentapi')
+    expect(
+      resolveAgentApiBin(
+        '/explicit/agentapi',
+        { AGENTAPI_BIN: '/env/agentapi', HOME: home },
+        () => true,
+      ),
+    ).toBe('/explicit/agentapi')
+    expect(
+      resolveAgentApiBin(
+        undefined,
+        { AGENTAPI_BIN: '/env/agentapi', ANTIGRAVITY_AGENTAPI_EXE: '/agy/agentapi', HOME: home },
+        () => true,
+      ),
+    ).toBe('/env/agentapi')
+    expect(
+      resolveAgentApiBin(
+        undefined,
+        { ANTIGRAVITY_AGENTAPI_EXE: '/agy/agentapi', HOME: home },
+        () => true,
+      ),
+    ).toBe('/agy/agentapi')
+    expect(
+      resolveAgentApiBin(
+        undefined,
+        { ANTIGRAVITY_APP_DATA_DIR: '/fake/appdata', HOME: home },
+        (p) => p === appDataBin || p === cliBin,
+      ),
+    ).toBe(appDataBin)
+    expect(resolveAgentApiBin(undefined, { HOME: home }, (p) => p === cliBin)).toBe(cliBin)
+    expect(resolveAgentApiBin(undefined, { HOME: home }, () => false)).toBe('agentapi')
+
+    // 2. CliAgentApiClient appends clear guidance when ANTIGRAVITY_LS_ADDRESS is missing
+    const fakeAgentApi = join(workDir, 'fake-agentapi.mjs')
+    await writeFile(
+      fakeAgentApi,
+      `#!/usr/bin/env node\nprocess.stderr.write('{"error":"ANTIGRAVITY_LS_ADDRESS is not set"}\\n');\nprocess.exit(1);\n`,
+      'utf8',
+    )
+    await chmod(fakeAgentApi, 0o755)
+    const cliClient = new CliAgentApiClient(fakeAgentApi, 5_000)
+    await expect(cliClient.sendMessage('conv-1', 'ping')).rejects.toThrow(
+      /Antigravity App Sidecar environment with ANTIGRAVITY_LS_ADDRESS/,
+    )
+
+    // 3. WakeupIpcServer tracks lastSeenConversationId from hooks and supplies default sessionId
+    const paths = {
+      dataDir: workDir,
+      stateFilePath: join(workDir, 'session-state.json'),
+      scriptsDir: join(workDir, 'session-scripts'),
+      socketPath: join(workDir, 'session-wakeup.sock'),
+    }
+    const mockApi = createMockAgentApi()
+    const sidecar = await startAgySidecar({ paths, agentApi: mockApi.client })
+    const directIpc = sidecar.ipc.createDirectClient()
+
+    await runPreInvocationHook({ conversationId: 'conv-auto-tracked' }, { ipcClient: directIpc })
+
+    const health = await directIpc.request<{
+      ok: boolean
+      agentApiAvailable: boolean
+      lastSeenConversationId?: string
+    }>({ method: 'health' })
+    expect(health.ok).toBe(true)
+    expect(typeof health.agentApiAvailable).toBe('boolean')
+    expect(health.lastSeenConversationId).toBe('conv-auto-tracked')
+
+    // MCP handler without explicit defaultSessionId (and without ANTIGRAVITY_CONVERSATION_ID env)
+    // still resolves target via lastSeenConversationId tracked by hooks
+    const prevConvEnv = process.env.ANTIGRAVITY_CONVERSATION_ID
+    delete process.env.ANTIGRAVITY_CONVERSATION_ID
+    const mcp = new AgyMcpHandler({ paths, ipcClient: directIpc })
+    if (prevConvEnv !== undefined) {
+      process.env.ANTIGRAVITY_CONVERSATION_ID = prevConvEnv
+    }
+    await mcp.handleMessage({
+      jsonrpc: '2.0',
+      id: 30,
+      method: 'tools/call',
+      params: {
+        name: 'wakeup_script_manage',
+        arguments: {
+          action: 'save',
+          id: 'auto-session-trigger',
+          name: 'Auto Session Trigger',
+          kind: 'trigger',
+          content: `process.stdout.write(JSON.stringify({ action: 'followup', prompt: 'Hello auto session' }));`,
+        },
+      },
+    })
+    const putResp = await mcp.handleMessage({
+      jsonrpc: '2.0',
+      id: 31,
+      method: 'tools/call',
+      params: {
+        name: 'wakeup_rule_put',
+        arguments: {
+          id: 'auto-session-rule',
+          name: 'Auto Session Rule',
+          trigger: { ref: { kind: 'id', id: 'auto-session-trigger' } },
+          drivers: [{ kind: 'turn_end' }],
+        },
+      },
+    })
+    const putResult = putResp?.result as
+      | { isError?: boolean; content?: Array<{ text?: string }> }
+      | undefined
+    expect(putResult?.isError).toBeUndefined()
+    expect(putResult?.content?.[0]?.text).toContain('conv-auto-tracked')
+
+    // 4. Stop hook with terminationReason: 'USER_CANCELED' allows stop without firing turn_end
+    const stopCanceled = await runStopHook(
+      {
+        conversationId: 'conv-auto-tracked',
+        continuationActive: false,
+        terminationReason: 'USER_CANCELED',
+      },
+      { ipcClient: directIpc },
+    )
+    expect(stopCanceled.decision).toBe('allow')
+    expect(mockApi.sentMessages).toHaveLength(0)
+
+    await sidecar.stop()
   })
 })

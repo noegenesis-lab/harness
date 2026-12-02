@@ -36,6 +36,7 @@ export type IpcRequest =
       readonly params: {
         readonly conversationId: string
         readonly continuationActive?: boolean
+        readonly terminationReason?: string
       }
     }
 
@@ -78,6 +79,7 @@ export type IpcRequestPayload =
       readonly params: {
         readonly conversationId: string
         readonly continuationActive?: boolean
+        readonly terminationReason?: string
       }
     }
 
@@ -119,6 +121,7 @@ export class IpcTimeoutError extends Error {
  */
 export class WakeupIpcServer {
   private server: Server | undefined
+  private lastSeenConversationId: string | undefined
 
   constructor(
     private readonly socketPath: string,
@@ -248,6 +251,10 @@ export class WakeupIpcServer {
           pid: process.pid,
           ruleCount: this.service.listRules().length,
           streamCount: this.service.listStreamSources().length,
+          agentApiAvailable: Boolean(process.env.ANTIGRAVITY_LS_ADDRESS),
+          ...(this.lastSeenConversationId === undefined
+            ? {}
+            : { lastSeenConversationId: this.lastSeenConversationId }),
         }
       case 'tool/list':
         return createWakeupToolSpecs(this.service).map((s) => ({
@@ -260,13 +267,17 @@ export class WakeupIpcServer {
         if (spec === undefined) {
           throw new Error(`Unknown tool "${req.params.name}"`)
         }
+        const sessionId = req.params.sessionId ?? this.lastSeenConversationId
         return spec.execute(req.params.args, {
-          ...(req.params.sessionId === undefined ? {} : { sessionId: req.params.sessionId }),
+          ...(sessionId === undefined ? {} : { sessionId }),
         })
       }
       case 'event/ingest':
         return this.service.ingestContextEvent(req.params.event)
       case 'hook/pre-invocation': {
+        if (req.params.conversationId.length > 0) {
+          this.lastSeenConversationId = req.params.conversationId
+        }
         const pending = this.dispatcher.drainPendingInjections(req.params.conversationId)
         if (pending.length === 0) {
           return {} satisfies PreInvocationHookResponse
@@ -278,9 +289,15 @@ export class WakeupIpcServer {
         } satisfies PreInvocationHookResponse
       }
       case 'hook/stop': {
-        if (req.params.continuationActive === true) {
+        if (req.params.conversationId.length > 0) {
+          this.lastSeenConversationId = req.params.conversationId
+        }
+        if (
+          req.params.continuationActive === true ||
+          req.params.terminationReason === 'USER_CANCELED'
+        ) {
           // Release prior turn-end locks WITHOUT evaluating `turn_end` or deferred rules,
-          // strictly respecting Antigravity's continuationActive infinite-loop guard.
+          // respecting Antigravity's continuationActive loop guard and explicit user cancel.
           this.service.releaseTurnEndLocks(req.params.conversationId)
           return { decision: 'allow' } satisfies StopHookResponse
         }
