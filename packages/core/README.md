@@ -13,3 +13,4 @@ For ready-to-use host integrations, see:
 
 - [`@noegenesis/harness-dsh`](../dsh/README.md) for DeepSeek Harness
 - [`@noegenesis/harness-pi`](../pi/README.md) for Pi Coding Agent
+- [`@noegenesis/harness-agy`](../agy/README.md) for Google Antigravity

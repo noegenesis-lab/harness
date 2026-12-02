@@ -3,6 +3,10 @@ on:
   push:
     branches: [main]
 
+concurrency:
+  group: semifold-ci-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   CLICOLOR_FORCE: 1
 
@@ -28,13 +32,21 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
-          registry-url: 'https://registry.npmjs.org'
-      - name: Install dependencies and build
+          # Do NOT set `registry-url` when using npm OIDC Trusted Publishing:
+          # setup-node writes `//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}`
+          # to .npmrc, which causes npm CLI to skip OIDC token exchange and fail with ENEEDAUTH.
+      - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing
+        run: |
+          npm install -g npm@latest
+          node -v
+          npm -v
+          pnpm -v
+      - name: Install dependencies and verify
         run: |
           pnpm install --frozen-lockfile
-          pnpm run build
+          pnpm run check
       - name: Setup Semifold
         uses: noctisynth/setup-semifold@main
       - name: Semifold CI
@@ -42,5 +54,3 @@ jobs:
         run: semifold ci
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Remove `NODE_AUTH_TOKEN` if you want to use OIDC
-          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}

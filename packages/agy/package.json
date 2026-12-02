@@ -2,6 +2,13 @@
   "name": "@noegenesis/harness-agy",
   "version": "0.0.0",
   "license": "MIT",
+  "author": {
+    "name": "Noegenesis Lab",
+    "url": "https://github.com/noegenesis-lab"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "publishConfig": {
     "access": "public"
   },

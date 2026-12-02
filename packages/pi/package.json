@@ -2,6 +2,13 @@
   "name": "@noegenesis/harness-pi",
   "version": "0.0.0",
   "license": "MIT",
+  "author": {
+    "name": "Noegenesis Lab",
+    "url": "https://github.com/noegenesis-lab"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "publishConfig": {
     "access": "public"
   },
@@ -16,6 +23,7 @@
   },
   "description": "Autonomous persistent script-gated wakeup and context injection extension for Pi Coding Agent",
   "keywords": [
+    "pi-package",
     "pi-coding-agent",
     "pi-extension",
     "ai-agent",
@@ -23,6 +31,11 @@
     "context-injection"
   ],
   "type": "module",
+  "pi": {
+    "extensions": [
+      "./dist/index.js"
+    ]
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
