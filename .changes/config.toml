@@ -28,8 +28,16 @@ changeset-template = """
     {{ paragraph | join(" ") }}{% endif %}{% endfor %}{% if changeset.summary_paragraphs | length > 1 %}
 {% endif %}"""
 
-[packages."@noegenesis/harness"]
-path = "."
+[packages."@noegenesis/harness-core"]
+path = "packages/core"
+resolver = "nodejs"
+
+[packages."@noegenesis/harness-dsh"]
+path = "packages/dsh"
+resolver = "nodejs"
+
+[packages."@noegenesis/harness-pi"]
+path = "packages/pi"
 resolver = "nodejs"
 
 [resolver.nodejs.pre-check]
@@ -43,10 +51,11 @@ retry = [
 ]
 
 [[resolver.nodejs.publish]]
-command = "npm"
+command = "pnpm"
 args = [
     "publish",
     "--provenance",
     "--access",
     "public",
+    "--no-git-checks",
 ]

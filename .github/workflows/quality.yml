@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   quality:
-    name: Lint, Typecheck, Test & Build
+    name: Lint, Build, Typecheck & Test
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -33,11 +33,11 @@ jobs:
       - name: Lint and format check (Biome)
         run: pnpm run lint
 
-      - name: Type check (tsrs)
+      - name: Build packages (tsrs)
+        run: pnpm run build
+
+      - name: Type check packages (tsrs)
         run: pnpm run typecheck
 
       - name: Run tests (Vitest)
         run: pnpm run test
-
-      - name: Build bundle (tsrs)
-        run: pnpm run build

@@ -122,6 +122,20 @@ importers:
         specifier: ^3.2.4
         version: 3.2.7(@types/node@22.20.7)
 
+  packages/core: {}
+
+  packages/dsh:
+    dependencies:
+      '@noegenesis/harness-core':
+        specifier: workspace:*
+        version: link:../core
+
+  packages/pi:
+    dependencies:
+      '@noegenesis/harness-core':
+        specifier: workspace:*
+        version: link:../core
+
 packages:
 
   '@biomejs/biome@2.6.9':
