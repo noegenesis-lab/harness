@@ -1,3 +1,4 @@
+import { parseCronExpression } from './schedule.js'
 import type {
   ContextProviderBinding,
   RuleDriver,
@@ -233,10 +234,18 @@ export function parseRuleDriver(value: unknown, label = 'driver'): RuleDriver {
       if (intervalMs === undefined) throw new Error(`${label}.intervalMs is required`)
       return { kind: 'interval', intervalMs }
     }
-    case 'cron':
-      return { kind: 'cron', expression: asNonEmptyString(obj.expression, `${label}.expression`) }
-    case 'once':
-      return { kind: 'once', runAt: asNonEmptyString(obj.runAt, `${label}.runAt`) }
+    case 'cron': {
+      const expression = asNonEmptyString(obj.expression, `${label}.expression`)
+      parseCronExpression(expression)
+      return { kind: 'cron', expression }
+    }
+    case 'once': {
+      const runAt = asNonEmptyString(obj.runAt, `${label}.runAt`)
+      if (!Number.isFinite(Date.parse(runAt))) {
+        throw new Error(`${label}.runAt must be a valid ISO timestamp`)
+      }
+      return { kind: 'once', runAt }
+    }
     case 'turn_end':
       return { kind: 'turn_end' }
     case 'event': {
@@ -253,7 +262,7 @@ export function parseRuleDriver(value: unknown, label = 'driver'): RuleDriver {
   }
 }
 
-function parseRuleLimits(value: unknown): RuleLimits {
+export function parseRuleLimits(value: unknown): RuleLimits {
   const obj = asRecord(value, 'limits')
   const timeoutMs = asOptionalPositiveNumber(obj.timeoutMs, 'limits.timeoutMs')
   const cooldownMs = asOptionalNonNegativeNumber(obj.cooldownMs, 'limits.cooldownMs')
@@ -262,6 +271,9 @@ function parseRuleLimits(value: unknown): RuleLimits {
     'limits.maxWakeupsPerHour',
   )
   const ttlAt = asOptionalString(obj.ttlAt, 'limits.ttlAt')
+  if (ttlAt !== undefined && !Number.isFinite(Date.parse(ttlAt))) {
+    throw new Error('limits.ttlAt must be a valid ISO timestamp')
+  }
   const maxConsecutiveErrors = asOptionalPositiveNumber(
     obj.maxConsecutiveErrors,
     'limits.maxConsecutiveErrors',

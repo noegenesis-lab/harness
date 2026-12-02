@@ -7,8 +7,14 @@ import { ChildProcessScriptRunner } from '../src/runtime/child-process-runner.js
 import { ChildProcessStreamFactory } from '../src/runtime/child-process-stream.js'
 import { InMemoryWakeupRepository } from '../src/runtime/in-memory-repo.js'
 import { LocalFileSystemPort } from '../src/runtime/local-file-system.js'
-import type { DispatchMetadata, SessionDispatcher } from '../src/services/ports.js'
+import type {
+  DispatchMetadata,
+  SessionDispatcher,
+  StreamProcessFactory,
+} from '../src/services/ports.js'
+import { StreamSourceManager } from '../src/services/stream-manager.js'
 import { WakeupService } from '../src/services/wakeup-service.js'
+import { createWakeupToolSpecs } from '../src/tools/tool-specs.js'
 
 interface RecordedDispatch {
   kind: 'inject' | 'followup' | 'steer'
@@ -385,5 +391,127 @@ echo "Full email body for invoice #99"
     expect(dispatches).toHaveLength(2)
 
     await service.dispose()
+  })
+
+  it('records dispatch failures and advances nextRunAt instead of spinning in a 0ms retry loop', async () => {
+    const repo = new InMemoryWakeupRepository()
+    const fsPort = new LocalFileSystemPort(join(workDir, 'default-scripts'))
+    let nowMs = Date.parse('2026-12-02T10:00:00.000Z')
+    const clock = { now: () => nowMs }
+
+    const failingDispatcher: SessionDispatcher = {
+      async inject() {
+        throw new Error('inject unavailable')
+      },
+      async wakeup() {
+        throw new Error('Target session deleted')
+      },
+    }
+
+    const service = new WakeupService({
+      repository: repo,
+      runner: new ChildProcessScriptRunner(),
+      streamFactory: new ChildProcessStreamFactory(),
+      dispatcher: failingDispatcher,
+      fs: fsPort,
+      clock,
+    })
+
+    await service.saveScript({
+      id: 'always-wake',
+      name: 'Always Wake',
+      kind: 'trigger',
+      content: `process.stdout.write(JSON.stringify({ action: 'followup', prompt: 'Hello' }));`,
+    })
+
+    await service.putRule({
+      id: 'retry-rule',
+      name: 'Retry Rule',
+      target: { kind: 'session', sessionId: 'sess-gone' },
+      trigger: { ref: { kind: 'id', id: 'always-wake' } },
+      drivers: [{ kind: 'interval', intervalMs: 60_000 }],
+      limits: { maxConsecutiveErrors: 2 },
+    })
+
+    // Stage context beforehand to verify dispatch failure does not consume staged context
+    await repo.putStagedContext({
+      id: 'st-1',
+      scopeKey: 'session:sess-gone',
+      ruleId: 'retry-rule',
+      ruleName: 'Retry Rule',
+      content: 'Important context',
+      createdAt: new Date(nowMs).toISOString(),
+    })
+
+    // Advance clock to due time and tick
+    nowMs += 60_000
+    await service.tickDueRules()
+
+    const afterFirst = service.getRule('retry-rule')
+    expect(afterFirst?.consecutiveErrors).toBe(1)
+    expect(afterFirst?.lastEvaluation?.ok).toBe(false)
+    expect(afterFirst?.lastEvaluation?.error).toContain('Target session deleted')
+    expect(Date.parse(afterFirst?.nextRunAt ?? '')).toBe(nowMs + 60_000)
+    expect(afterFirst?.stagedContextCount).toBe(1)
+
+    // Tool layer must reject invalid limits upfront
+    const putTool = createWakeupToolSpecs(service).find((s) => s.name === 'wakeup_rule_put')
+    await expect(
+      putTool?.execute(
+        {
+          name: 'Bad Limits',
+          trigger: { ref: { kind: 'id', id: 'always-wake' } },
+          drivers: [{ kind: 'interval', intervalMs: 60_000 }],
+          limits: { cooldownMs: 'not-a-number' },
+        },
+        { sessionId: 'sess-main' },
+      ),
+    ).rejects.toThrow()
+
+    await service.dispose()
+  })
+
+  it('serializes concurrent StreamSourceManager.sync calls for the same id without leaking processes', async () => {
+    let activeCount = 0
+    let maxConcurrent = 0
+    let spawnCount = 0
+    const factory: StreamProcessFactory = {
+      spawn() {
+        spawnCount += 1
+        activeCount += 1
+        maxConcurrent = Math.max(maxConcurrent, activeCount)
+        return {
+          pid: 1000 + spawnCount,
+          async stop() {
+            await new Promise((r) => setTimeout(r, 30))
+            activeCount -= 1
+          },
+        }
+      },
+    }
+
+    const manager = new StreamSourceManager(
+      factory,
+      () => {},
+      { now: () => Date.now() },
+      { info() {}, warn() {}, error() {} },
+    )
+    const baseRecord = {
+      id: 's1',
+      name: 'Stream 1',
+      command: ['fake'],
+      parseMode: 'ndjson' as const,
+      enabled: true,
+      createdAt: '2026-12-02T00:00:00.000Z',
+      updatedAt: '2026-12-02T00:00:00.000Z',
+    }
+
+    await manager.sync(baseRecord)
+    await Promise.all([manager.sync(baseRecord), manager.sync(baseRecord)])
+    expect(maxConcurrent).toBe(1)
+    expect(activeCount).toBe(1)
+
+    await manager.stopAll()
+    expect(activeCount).toBe(0)
   })
 })

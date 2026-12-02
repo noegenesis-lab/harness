@@ -85,6 +85,33 @@ export interface IpcRequester {
   request<T = unknown>(payload: IpcRequestPayload, timeoutMs?: number): Promise<T>
 }
 
+/** Raised when the Sidecar IPC socket cannot be reached (offline / permission / missing socket). */
+export class IpcTransportError extends Error {
+  constructor(
+    message: string,
+    readonly code?: string,
+  ) {
+    super(message)
+    this.name = 'IpcTransportError'
+  }
+}
+
+/** Raised when the Sidecar IPC server is reachable and explicitly returned an application error. */
+export class IpcRemoteError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'IpcRemoteError'
+  }
+}
+
+/** Raised when an IPC request connected to the Sidecar but timed out awaiting a response. */
+export class IpcTimeoutError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'IpcTimeoutError'
+  }
+}
+
 /**
  * Local Unix Domain Socket (or Windows Named Pipe) RPC server hosted by the Antigravity Sidecar.
  * Allows the MCP server and `PreInvocation`/`Stop` Hooks to talk to the single authoritative
@@ -108,6 +135,9 @@ export class WakeupIpcServer {
     await new Promise<void>((resolve, reject) => {
       const server = createServer((socket) => {
         socket.setEncoding('utf8')
+        socket.on('error', () => {
+          // Ignore EPIPE / ECONNRESET when hook clients disconnect on timeout.
+        })
         let buffer = ''
         socket.on('data', (chunk: string) => {
           buffer += chunk
@@ -116,11 +146,7 @@ export class WakeupIpcServer {
             const line = buffer.slice(0, idx).trim()
             buffer = buffer.slice(idx + 1)
             if (line.length > 0) {
-              void this.handleLine(line).then((resp) => {
-                if (!socket.destroyed) {
-                  socket.write(`${JSON.stringify(resp)}\n`)
-                }
-              })
+              void this.handleSocketLine(line, socket)
             }
             idx = buffer.indexOf('\n')
           }
@@ -164,24 +190,54 @@ export class WakeupIpcServer {
     return {
       request: async <T = unknown>(payload: IpcRequestPayload): Promise<T> => {
         const resp = await this.handleRequest({ id: 'direct', ...payload } as IpcRequest)
-        if (!resp.ok) throw new Error(resp.error)
+        if (!resp.ok) throw new IpcRemoteError(resp.error)
         return resp.result as T
       },
     }
   }
 
-  private async handleLine(line: string): Promise<IpcResponse> {
+  private async handleSocketLine(
+    line: string,
+    socket: { readonly destroyed: boolean; write(data: string): unknown },
+  ): Promise<void> {
     let req: IpcRequest
     try {
       req = JSON.parse(line) as IpcRequest
     } catch (error: unknown) {
-      return {
+      const resp: IpcResponse = {
         id: '',
         ok: false,
         error: `Malformed IPC JSON: ${error instanceof Error ? error.message : String(error)}`,
       }
+      if (!socket.destroyed) socket.write(`${JSON.stringify(resp)}\n`)
+      return
     }
-    return this.handleRequest(req)
+
+    const resp = await this.handleRequest(req)
+    if (!socket.destroyed) {
+      socket.write(`${JSON.stringify(resp)}\n`)
+      return
+    }
+
+    // If a `Stop` hook client timed out and disconnected while we captured a continuation,
+    // fall back to out-of-band `agentapi send-message` so the wakeup is never silently dropped.
+    if (req.method === 'hook/stop' && resp.ok) {
+      const stopResp = resp.result as StopHookResponse
+      if (stopResp.decision === 'continue' && stopResp.reason) {
+        void this.dispatcher
+          .wakeup(
+            { kind: 'session', sessionId: req.params.conversationId },
+            'followup',
+            stopResp.reason,
+            {
+              ruleId: 'stop-hook-fallback',
+              ruleName: 'Stop Hook Fallback',
+              triggerKind: 'turn_end',
+            },
+          )
+          .catch(() => {})
+      }
+    }
   }
 
   private async dispatch(req: IpcRequest): Promise<unknown> {
@@ -223,8 +279,9 @@ export class WakeupIpcServer {
       }
       case 'hook/stop': {
         if (req.params.continuationActive === true) {
-          // Still release reentry locks, but respect Antigravity's continuationActive guard unless a new rule fires.
-          await this.service.onSessionTurnEnd(req.params.conversationId)
+          // Release prior turn-end locks WITHOUT evaluating `turn_end` or deferred rules,
+          // strictly respecting Antigravity's continuationActive infinite-loop guard.
+          this.service.releaseTurnEndLocks(req.params.conversationId)
           return { decision: 'allow' } satisfies StopHookResponse
         }
         const continuations = await this.dispatcher.captureStopContinuations(
@@ -268,7 +325,9 @@ export class WakeupIpcClient implements IpcRequester {
 
       const timer = setTimeout(() => {
         finish(() =>
-          reject(new Error(`IPC request "${payload.method}" timed out after ${timeoutMs}ms`)),
+          reject(
+            new IpcTimeoutError(`IPC request "${payload.method}" timed out after ${timeoutMs}ms`),
+          ),
         )
       }, timeoutMs)
       timer.unref?.()
@@ -287,18 +346,20 @@ export class WakeupIpcClient implements IpcRequester {
           if (resp.ok) {
             finish(() => resolve(resp.result as T))
           } else {
-            finish(() => reject(new Error(resp.error)))
+            finish(() => reject(new IpcRemoteError(resp.error)))
           }
         } catch (error: unknown) {
           finish(() => reject(error instanceof Error ? error : new Error(String(error))))
         }
       })
-      socket.on('error', (error: Error) => {
-        finish(() => reject(error))
+      socket.on('error', (error: NodeJS.ErrnoException) => {
+        finish(() => reject(new IpcTransportError(error.message, error.code)))
       })
       socket.on('end', () => {
         if (!settled) {
-          finish(() => reject(new Error('IPC server closed connection before responding')))
+          finish(() =>
+            reject(new IpcTransportError('IPC server closed connection before responding')),
+          )
         }
       })
     })

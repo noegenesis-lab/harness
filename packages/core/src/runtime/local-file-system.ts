@@ -9,10 +9,10 @@ export class LocalFileSystemPort implements FileSystemPort {
   constructor(defaultScriptsDir?: string) {
     if (defaultScriptsDir !== undefined && defaultScriptsDir.trim().length > 0) {
       this.fallbackDir = defaultScriptsDir
-    } else if (process.env.DSH_PROFILE_DIR) {
-      this.fallbackDir = join(process.env.DSH_PROFILE_DIR, 'noema-wakeup', 'scripts')
+    } else if (process.env.NOEMA_WAKEUP_SCRIPTS_DIR) {
+      this.fallbackDir = process.env.NOEMA_WAKEUP_SCRIPTS_DIR
     } else {
-      this.fallbackDir = join(homedir(), '.dsh', 'noema-wakeup', 'scripts')
+      this.fallbackDir = join(homedir(), '.noema-wakeup', 'scripts')
     }
   }
 

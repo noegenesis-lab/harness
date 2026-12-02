@@ -5,11 +5,12 @@ import { parseContextProviderOutput, parseScriptDecision } from '../domain/decis
 import {
   checkPreEvaluationGuards,
   checkWakeupActionGuards,
-  pruneHourlyWakeups,
+  pruneWakeupTimestamps,
   shouldPauseOnError,
 } from '../domain/guards.js'
 import { matchesEventSource } from '../domain/matching.js'
 import { computeNextRunAt } from '../domain/schedule.js'
+import { parseRuleDriver, parseRuleLimits } from '../domain/schema.js'
 import {
   type ContextBlock,
   type ContextEvent,
@@ -379,6 +380,9 @@ export class WakeupService {
   // ---- Rules ----
 
   async putRule(request: PutRuleRequest): Promise<RuleView> {
+    const validatedDrivers = request.drivers.map((d, i) => parseRuleDriver(d, `drivers[${i}]`))
+    const validatedLimits =
+      request.limits === undefined ? undefined : parseRuleLimits(request.limits)
     const nowMs = this.clock.now()
     const nowIso = new Date(nowMs).toISOString()
     const id = request.id ?? sanitizeIdFragment(request.name)
@@ -390,7 +394,7 @@ export class WakeupService {
           ? 'active'
           : 'paused'
 
-    const nextRunAt = status === 'active' ? computeNextRunAt(request.drivers, nowMs) : undefined
+    const nextRunAt = status === 'active' ? computeNextRunAt(validatedDrivers, nowMs) : undefined
 
     const record: RuleRecord = {
       id,
@@ -398,7 +402,7 @@ export class WakeupService {
       status,
       target: request.target,
       trigger: request.trigger,
-      drivers: [...request.drivers],
+      drivers: validatedDrivers,
       state: request.state ?? existing?.state ?? {},
       wakeupTimestamps: existing?.wakeupTimestamps ?? [],
       consecutiveErrors: existing?.consecutiveErrors ?? 0,
@@ -409,7 +413,7 @@ export class WakeupService {
         ? {}
         : { contextProviders: [...request.contextProviders] }),
       ...(nextRunAt === undefined ? {} : { nextRunAt }),
-      ...(request.limits === undefined ? {} : { limits: request.limits }),
+      ...(validatedLimits === undefined ? {} : { limits: validatedLimits }),
       ...(existing?.lastEvaluation === undefined
         ? {}
         : { lastEvaluation: existing.lastEvaluation }),
@@ -625,6 +629,20 @@ export class WakeupService {
 
   // ---- Session Lifecycle Hook ----
 
+  /**
+   * Release turn-end reentry locks for a session without evaluating `turn_end` or deferred rules.
+   * Used by hosts (such as Antigravity's `Stop` hook when `continuationActive === true`)
+   * that must avoid triggering another continuation while still clearing prior turn locks.
+   */
+  releaseTurnEndLocks(sessionId: string): void {
+    if (this.disposed) return
+    for (const rule of this.deps.repository.listRules()) {
+      if (rule.target.kind !== 'session' || rule.target.sessionId !== sessionId) continue
+      this.awaitingTurnEndByRule.delete(rule.id)
+      this.deferredAfterTurnEnd.delete(rule.id)
+    }
+  }
+
   async onSessionTurnEnd(sessionId: string): Promise<void> {
     if (this.disposed) return
     const rules = this.deps.repository.listRules()
@@ -781,7 +799,11 @@ export class WakeupService {
     const decision = parsed.decision
     let wokeUp = false
     let suppressedReason: string | undefined
-    let wakeupTimestamps = pruneHourlyWakeups(rule.wakeupTimestamps, nowMs)
+    let wakeupTimestamps = pruneWakeupTimestamps(
+      rule.wakeupTimestamps,
+      nowMs,
+      rule.limits?.cooldownMs ?? 0,
+    )
 
     const actionGuard = checkWakeupActionGuards(rule, decision.action, nowMs)
     if (!actionGuard.allowed) {
@@ -805,11 +827,23 @@ export class WakeupService {
           contextBlocks: blocks,
           stagedContexts: [],
         })
-        const delivered = await this.deps.dispatcher.inject(rule.target, text, {
-          ruleId: rule.id,
-          ruleName: rule.name,
-          triggerKind,
-        })
+        let delivered: { readonly delivered: boolean; readonly sessionId?: string }
+        try {
+          delivered = await this.deps.dispatcher.inject(rule.target, text, {
+            ruleId: rule.id,
+            ruleName: rule.name,
+            triggerKind,
+          })
+        } catch (error: unknown) {
+          return this.recordEvaluationFailure(
+            rule,
+            triggerKind,
+            nowMs,
+            `Dispatch inject failed: ${error instanceof Error ? error.message : String(error)}`,
+            parsed.stderrPreview,
+            exec.durationMs,
+          )
+        }
         if (!delivered.delivered) {
           // Offline / unloaded target: stage gracefully without waking it
           await this.stageBlocks(
@@ -843,11 +877,22 @@ export class WakeupService {
           contextBlocks: blocks,
           stagedContexts: stagedToConsume,
         })
-        await this.deps.dispatcher.wakeup(rule.target, decision.action, text, {
-          ruleId: rule.id,
-          ruleName: rule.name,
-          triggerKind,
-        })
+        try {
+          await this.deps.dispatcher.wakeup(rule.target, decision.action, text, {
+            ruleId: rule.id,
+            ruleName: rule.name,
+            triggerKind,
+          })
+        } catch (error: unknown) {
+          return this.recordEvaluationFailure(
+            rule,
+            triggerKind,
+            nowMs,
+            `Dispatch ${decision.action} failed: ${error instanceof Error ? error.message : String(error)}`,
+            parsed.stderrPreview,
+            exec.durationMs,
+          )
+        }
         wokeUp = true
         wakeupTimestamps = [...wakeupTimestamps, nowIso]
         if (rule.target.kind === 'session' && decision.action === 'followup') {

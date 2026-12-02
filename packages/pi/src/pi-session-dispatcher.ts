@@ -14,10 +14,14 @@ export class PiSessionDispatcher implements SessionDispatcher {
   ) {}
 
   async inject(
-    _target: RuleTarget,
+    target: RuleTarget,
     text: string,
     meta: DispatchMetadata,
   ): Promise<{ readonly delivered: boolean; readonly sessionId?: string }> {
+    const activeSessionId = this.getSessionId()
+    if (target.kind !== 'session' || target.sessionId !== activeSessionId) {
+      return { delivered: false }
+    }
     await this.pi.sendMessage(
       {
         customType: 'noema-wakeup',
@@ -27,18 +31,29 @@ export class PiSessionDispatcher implements SessionDispatcher {
       },
       { triggerTurn: false },
     )
-    return { delivered: true, sessionId: this.getSessionId() }
+    return { delivered: true, sessionId: activeSessionId }
   }
 
   async wakeup(
-    _target: RuleTarget,
+    target: RuleTarget,
     mode: 'followup' | 'steer',
     text: string,
     _meta: DispatchMetadata,
   ): Promise<{ readonly sessionId: string }> {
+    if (target.kind === 'new') {
+      throw new Error(
+        'Target kind "new" is not supported in Pi single-session extensions; target the active session instead',
+      )
+    }
+    const activeSessionId = this.getSessionId()
+    if (target.sessionId !== activeSessionId) {
+      throw new Error(
+        `Target session "${target.sessionId}" is not the active Pi session "${activeSessionId}"`,
+      )
+    }
     await this.pi.sendUserMessage(text, {
       deliverAs: mode === 'steer' ? 'steer' : 'followUp',
     })
-    return { sessionId: this.getSessionId() }
+    return { sessionId: activeSessionId }
   }
 }

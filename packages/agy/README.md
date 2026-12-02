@@ -17,7 +17,13 @@ Built strictly on Antigravity's official customization primitives—**Sidecar**,
 
 ## Installation
 
-1. Install `@noegenesis/harness-agy` into your Antigravity plugins directory (for example `~/.gemini/config/plugins/noema-harness` or `.agents/plugins/noema-harness`).
+1. Install `@noegenesis/harness-agy` (together with its `@noegenesis/harness-core` dependency) and link or place the installed package directory into your Antigravity plugins folder (for example `~/.gemini/config/plugins/noema-harness` or `.agents/plugins/noema-harness`):
+
+```bash
+npm install --prefix ~/.gemini/noema-harness-pkg @noegenesis/harness-agy
+ln -s ~/.gemini/noema-harness-pkg/node_modules/@noegenesis/harness-agy ~/.gemini/config/plugins/noema-harness
+```
+
 2. Ensure Sidecars are enabled in `~/.gemini/config/config.json`:
 
 ```json

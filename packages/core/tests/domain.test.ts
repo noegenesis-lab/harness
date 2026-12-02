@@ -4,11 +4,18 @@ import { parseContextProviderOutput, parseScriptDecision } from '../src/domain/d
 import {
   checkPreEvaluationGuards,
   checkWakeupActionGuards,
+  pruneWakeupTimestamps,
   shouldPauseOnError,
 } from '../src/domain/guards.js'
 import { matchesEventSource } from '../src/domain/matching.js'
-import { computeNextRunAt, nextCronOccurrence } from '../src/domain/schedule.js'
 import {
+  computeNextRunAt,
+  nextCronOccurrence,
+  parseCronExpression,
+} from '../src/domain/schedule.js'
+import {
+  parseRuleDriver,
+  parseRuleLimits,
   ruleRecordValidator,
   scriptRecordValidator,
   stagedContextRecordValidator,
@@ -110,6 +117,16 @@ describe('domain/schedule', () => {
     const next = computeNextRunAt([{ kind: 'interval', intervalMs: 60_000 }], now, 5_000)
     expect(next).toBe('2026-12-02T08:00:05.000Z')
   })
+
+  it('rejects malformed cron fields and invalid driver/limit schemas upfront', () => {
+    expect(() => parseCronExpression('5abc * * * *')).toThrow()
+    expect(() => parseCronExpression('*/2/3 * * * *')).toThrow()
+    expect(() => parseCronExpression('1-5-9 * * * *')).toThrow()
+    expect(() => parseRuleDriver({ kind: 'cron', expression: 'invalid cron' })).toThrow()
+    expect(() => parseRuleDriver({ kind: 'once', runAt: 'not-a-date' })).toThrow()
+    expect(() => parseRuleLimits({ cooldownMs: '60000' })).toThrow()
+    expect(() => parseRuleLimits({ ttlAt: 'not-a-date' })).toThrow()
+  })
 })
 
 describe('domain/matching', () => {
@@ -151,6 +168,26 @@ describe('domain/guards', () => {
     // Non-waking actions are never blocked by wakeup cooldown
     expect(checkWakeupActionGuards(rule, 'stage', now).allowed).toBe(true)
     expect(shouldPauseOnError(rule, 3)).toBe(true)
+  })
+
+  it('enforces cooldownMs longer than 1 hour without premature timestamp pruning', () => {
+    const wakeupAt = '2026-12-02T06:00:00.000Z'
+    const ninetyMinutesLater = Date.parse('2026-12-02T07:30:00.000Z')
+    const threeHoursLater = Date.parse('2026-12-02T09:00:00.000Z')
+    const twoHourCooldownMs = 2 * 3_600_000
+    const rule = makeRule({
+      wakeupTimestamps: [wakeupAt],
+      limits: { cooldownMs: twoHourCooldownMs },
+    })
+
+    expect(
+      pruneWakeupTimestamps(rule.wakeupTimestamps, ninetyMinutesLater, twoHourCooldownMs),
+    ).toEqual([wakeupAt])
+    expect(checkWakeupActionGuards(rule, 'followup', ninetyMinutesLater)).toEqual({
+      allowed: false,
+      reason: 'cooldown',
+    })
+    expect(checkWakeupActionGuards(rule, 'followup', threeHoursLater).allowed).toBe(true)
   })
 })
 

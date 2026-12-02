@@ -8,6 +8,7 @@ import type {
 } from '../services/ports.js'
 
 const JS_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts'])
+const MAX_STDERR_BYTES = 65_536
 
 function resolveCommand(source: ScriptSource): {
   command: string
@@ -54,6 +55,15 @@ function resolveCommand(source: ScriptSource): {
 export class ChildProcessScriptRunner implements ScriptRunner {
   async run(request: ScriptExecutionRequest): Promise<ScriptExecutionResult> {
     const startedAt = Date.now()
+    if (request.signal?.aborted) {
+      return {
+        exitCode: null,
+        stdout: '',
+        stderr: 'Aborted before script execution',
+        timedOut: false,
+        durationMs: 0,
+      }
+    }
     const { command, args, useElectronAsNode } = resolveCommand(request.source)
     const env: NodeJS.ProcessEnv = {
       ...process.env,
@@ -68,6 +78,7 @@ export class ChildProcessScriptRunner implements ScriptRunner {
       })
 
       let stdoutBytes = 0
+      let stderrBytes = 0
       const stdoutChunks: Buffer[] = []
       const stderrChunks: Buffer[] = []
       let timedOut = false
@@ -100,11 +111,7 @@ export class ChildProcessScriptRunner implements ScriptRunner {
         killChild()
       }
 
-      if (request.signal?.aborted) {
-        killChild()
-      } else {
-        request.signal?.addEventListener('abort', onAbort, { once: true })
-      }
+      request.signal?.addEventListener('abort', onAbort, { once: true })
 
       const timer = setTimeout(() => {
         timedOut = true
@@ -121,7 +128,11 @@ export class ChildProcessScriptRunner implements ScriptRunner {
       })
 
       child.stderr.on('data', (chunk: Buffer) => {
-        stderrChunks.push(chunk)
+        if (stderrBytes >= MAX_STDERR_BYTES) return
+        const remaining = MAX_STDERR_BYTES - stderrBytes
+        const slice = chunk.length <= remaining ? chunk : chunk.subarray(0, remaining)
+        stderrChunks.push(slice)
+        stderrBytes += slice.length
       })
 
       child.on('error', (error: Error) => {

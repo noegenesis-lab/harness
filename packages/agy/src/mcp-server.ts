@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   ChildProcessScriptRunner,
   ChildProcessStreamFactory,
@@ -7,8 +10,24 @@ import {
   WakeupService,
 } from '@noegenesis/harness-core'
 import { AgySessionDispatcher } from './agy-dispatcher.js'
-import { type IpcRequester, WakeupIpcClient } from './ipc.js'
-import { type AgyPaths, resolveAgyPaths } from './paths.js'
+import { type IpcRequester, IpcTransportError, WakeupIpcClient } from './ipc.js'
+import { type AgyPaths, defaultHomeSocketPath, resolveAgyPaths } from './paths.js'
+
+function readPackageVersion(): string {
+  try {
+    const dir = dirname(fileURLToPath(import.meta.url))
+    const raw = readFileSync(join(dir, '..', 'package.json'), 'utf8')
+    const pkg = JSON.parse(raw) as { version?: unknown }
+    if (typeof pkg.version === 'string' && pkg.version.length > 0) {
+      return pkg.version
+    }
+  } catch {
+    // Fall back when package.json is unavailable in synthetic environments.
+  }
+  return '0.0.0'
+}
+
+const PACKAGE_VERSION = readPackageVersion()
 
 interface JsonRpcRequest {
   readonly jsonrpc?: string
@@ -43,12 +62,19 @@ export class AgyMcpHandler {
   private readonly ipc: IpcRequester
   private readonly defaultSessionId: string | undefined
   private readonly serverVersion: string
+  private readonly hasExplicitSocket: boolean
 
   constructor(options: AgyMcpServerOptions = {}) {
     this.paths = resolveAgyPaths(options.paths)
     this.ipc = options.ipcClient ?? new WakeupIpcClient(this.paths.socketPath)
     this.defaultSessionId = options.defaultSessionId ?? process.env.ANTIGRAVITY_CONVERSATION_ID
-    this.serverVersion = options.serverVersion ?? '0.0.0'
+    this.serverVersion = options.serverVersion ?? PACKAGE_VERSION
+    this.hasExplicitSocket =
+      options.ipcClient !== undefined ||
+      options.paths?.socketPath !== undefined ||
+      options.paths?.dataDir !== undefined ||
+      process.env.NOEMA_WAKEUP_SOCKET !== undefined ||
+      process.env.NOEMA_WAKEUP_DATA_DIR !== undefined
   }
 
   async handleMessage(req: JsonRpcRequest): Promise<JsonRpcResponse | null> {
@@ -103,13 +129,29 @@ export class AgyMcpHandler {
               error: { code: -32602, message: 'tools/call requires a non-empty tool name' },
             }
           }
-          const result = await this.invokeTool(name, args)
-          return {
-            jsonrpc: '2.0',
-            id: req.id,
-            result: {
-              content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
-            },
+          try {
+            const result = await this.invokeTool(name, args)
+            return {
+              jsonrpc: '2.0',
+              id: req.id,
+              result: {
+                content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+              },
+            }
+          } catch (error: unknown) {
+            return {
+              jsonrpc: '2.0',
+              id: req.id,
+              result: {
+                isError: true,
+                content: [
+                  {
+                    type: 'text',
+                    text: error instanceof Error ? error.message : String(error),
+                  },
+                ],
+              },
+            }
           }
         }
         default:
@@ -123,33 +165,44 @@ export class AgyMcpHandler {
       return {
         jsonrpc: '2.0',
         id: req.id,
-        result: {
-          isError: true,
-          content: [
-            {
-              type: 'text',
-              text: error instanceof Error ? error.message : String(error),
-            },
-          ],
+        error: {
+          code: -32603,
+          message: error instanceof Error ? error.message : String(error),
         },
       }
     }
   }
 
   private async invokeTool(name: string, args: unknown): Promise<unknown> {
+    const payload = {
+      method: 'tool/call' as const,
+      params: {
+        name,
+        args,
+        ...(this.defaultSessionId === undefined ? {} : { sessionId: this.defaultSessionId }),
+      },
+    }
+
     try {
-      return await this.ipc.request(
-        {
-          method: 'tool/call',
-          params: {
-            name,
-            args,
-            ...(this.defaultSessionId === undefined ? {} : { sessionId: this.defaultSessionId }),
-          },
-        },
-        30_000,
-      )
-    } catch {
+      return await this.ipc.request(payload, 30_000)
+    } catch (error: unknown) {
+      // Only fall back when the Sidecar IPC transport itself is unreachable;
+      // never re-execute on remote business/validation errors or execution timeouts.
+      if (!(error instanceof IpcTransportError)) {
+        throw error
+      }
+
+      const fallbackSocket = defaultHomeSocketPath()
+      if (!this.hasExplicitSocket && this.paths.socketPath !== fallbackSocket) {
+        try {
+          return await new WakeupIpcClient(fallbackSocket).request(payload, 30_000)
+        } catch (fallbackError: unknown) {
+          if (!(fallbackError instanceof IpcTransportError)) {
+            throw fallbackError
+          }
+        }
+      }
+
       // Sidecar offline fallback: run directly against the shared JSON state file.
       const repo = await JsonFileWakeupRepository.open(this.paths.stateFilePath)
       const service = new WakeupService({
@@ -188,17 +241,28 @@ export function startStdioMcpServer(options: AgyMcpServerOptions = {}): void {
     while (idx !== -1) {
       const line = buffer.slice(0, idx).trim()
       buffer = buffer.slice(idx + 1)
-      if (line.length > 0 && !line.startsWith('Content-Length:')) {
+      if (line.length > 0) {
+        let msg: JsonRpcRequest
         try {
-          const msg = JSON.parse(line) as JsonRpcRequest
-          void handler.handleMessage(msg).then((resp) => {
-            if (resp !== null) {
-              process.stdout.write(`${JSON.stringify(resp)}\n`)
-            }
-          })
-        } catch {
-          // Ignore non-JSON header lines cleanly
+          msg = JSON.parse(line) as JsonRpcRequest
+        } catch (error: unknown) {
+          const parseErr: JsonRpcResponse = {
+            jsonrpc: '2.0',
+            id: null,
+            error: {
+              code: -32700,
+              message: `Parse error: ${error instanceof Error ? error.message : String(error)}`,
+            },
+          }
+          process.stdout.write(`${JSON.stringify(parseErr)}\n`)
+          idx = buffer.indexOf('\n')
+          continue
         }
+        void handler.handleMessage(msg).then((resp) => {
+          if (resp !== null) {
+            process.stdout.write(`${JSON.stringify(resp)}\n`)
+          }
+        })
       }
       idx = buffer.indexOf('\n')
     }

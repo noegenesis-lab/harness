@@ -1,10 +1,12 @@
 import {
   type IpcRequester,
+  type IpcRequestPayload,
+  IpcTransportError,
   type PreInvocationHookResponse,
   type StopHookResponse,
   WakeupIpcClient,
 } from './ipc.js'
-import { type AgyPaths, resolveAgyPaths } from './paths.js'
+import { type AgyPaths, defaultHomeSocketPath, resolveAgyPaths } from './paths.js'
 
 export interface AntigravityHookInput {
   readonly conversationId?: string
@@ -17,7 +19,38 @@ export interface RunHookOptions {
   readonly ipcClient?: IpcRequester
 }
 
-const HOOK_IPC_TIMEOUT_MS = 2_000
+const PRE_INVOCATION_IPC_TIMEOUT_MS = 2_000
+const STOP_HOOK_IPC_TIMEOUT_MS = 12_000
+
+async function sendHookIpc<T>(
+  payload: IpcRequestPayload,
+  timeoutMs: number,
+  options?: RunHookOptions,
+): Promise<T> {
+  if (options?.ipcClient !== undefined) {
+    return options.ipcClient.request<T>(payload, timeoutMs)
+  }
+  const resolved = resolveAgyPaths(options?.paths)
+  const primaryClient = new WakeupIpcClient(resolved.socketPath)
+  try {
+    return await primaryClient.request<T>(payload, timeoutMs)
+  } catch (error: unknown) {
+    const hasExplicitPath =
+      options?.paths?.socketPath !== undefined ||
+      options?.paths?.dataDir !== undefined ||
+      process.env.NOEMA_WAKEUP_SOCKET !== undefined ||
+      process.env.NOEMA_WAKEUP_DATA_DIR !== undefined
+    const fallbackSocket = defaultHomeSocketPath()
+    if (
+      error instanceof IpcTransportError &&
+      !hasExplicitPath &&
+      resolved.socketPath !== fallbackSocket
+    ) {
+      return new WakeupIpcClient(fallbackSocket).request<T>(payload, timeoutMs)
+    }
+    throw error
+  }
+}
 
 /**
  * Executes the Antigravity `PreInvocation` hook: drains any non-waking `inject` context
@@ -29,15 +62,14 @@ export async function runPreInvocationHook(
   options?: RunHookOptions,
 ): Promise<PreInvocationHookResponse> {
   if (!input.conversationId) return {}
-  const client =
-    options?.ipcClient ?? new WakeupIpcClient(resolveAgyPaths(options?.paths).socketPath)
   try {
-    return await client.request<PreInvocationHookResponse>(
+    return await sendHookIpc<PreInvocationHookResponse>(
       {
         method: 'hook/pre-invocation',
         params: { conversationId: input.conversationId },
       },
-      HOOK_IPC_TIMEOUT_MS,
+      PRE_INVOCATION_IPC_TIMEOUT_MS,
+      options,
     )
   } catch {
     return {}
@@ -54,10 +86,8 @@ export async function runStopHook(
   options?: RunHookOptions,
 ): Promise<StopHookResponse> {
   if (!input.conversationId) return { decision: 'allow' }
-  const client =
-    options?.ipcClient ?? new WakeupIpcClient(resolveAgyPaths(options?.paths).socketPath)
   try {
-    return await client.request<StopHookResponse>(
+    return await sendHookIpc<StopHookResponse>(
       {
         method: 'hook/stop',
         params: {
@@ -67,7 +97,8 @@ export async function runStopHook(
             : { continuationActive: input.continuationActive }),
         },
       },
-      HOOK_IPC_TIMEOUT_MS,
+      STOP_HOOK_IPC_TIMEOUT_MS,
+      options,
     )
   } catch {
     return { decision: 'allow' }

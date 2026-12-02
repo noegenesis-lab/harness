@@ -9,6 +9,13 @@ export interface AgyPaths {
   readonly socketPath: string
 }
 
+export function defaultHomeSocketPath(): string {
+  const defaultDir = join(homedir(), '.gemini', 'noema-wakeup')
+  return process.platform === 'win32'
+    ? `\\\\.\\pipe\\noema-wakeup-${createHash('sha256').update(defaultDir).digest('hex').slice(0, 16)}`
+    : join(defaultDir, 'wakeup.sock')
+}
+
 /**
  * Resolve persistent paths for the Antigravity plugin (Sidecar, MCP Server, and Hooks).
  * Respects `NOEMA_WAKEUP_DATA_DIR`, Antigravity's `PLUGIN_DATA`, and falls back to `~/.gemini/noema-wakeup`.

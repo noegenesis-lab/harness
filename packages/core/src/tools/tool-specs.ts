@@ -1,9 +1,13 @@
-import { parseRuleDriver, parseRuleTarget, parseScriptRef } from '../domain/schema.js'
+import {
+  parseRuleDriver,
+  parseRuleLimits,
+  parseRuleTarget,
+  parseScriptRef,
+} from '../domain/schema.js'
 import type {
   ContextEventInput,
   ContextProviderBinding,
   RuleDriver,
-  RuleLimits,
   RuleTarget,
   ScriptKind,
   StreamParseMode,
@@ -359,8 +363,7 @@ export function createWakeupToolSpecs(service: WakeupService): readonly Canonica
 
         const target = resolveDefaultTarget(args.target, context.sessionId)
         const state = args.state === undefined ? undefined : asObj(args.state, 'state')
-        const limits =
-          args.limits === undefined ? undefined : (asObj(args.limits, 'limits') as RuleLimits)
+        const limits = args.limits === undefined ? undefined : parseRuleLimits(args.limits)
 
         const rule = await service.putRule({
           name: args.name,

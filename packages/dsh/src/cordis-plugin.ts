@@ -1,3 +1,5 @@
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import {
   ChildProcessScriptRunner,
   ChildProcessStreamFactory,
@@ -12,6 +14,13 @@ import type { DshContext, DshSessionController, DshStorageDomainHandle } from '.
 import { DshSessionDispatcher } from './dsh-session-dispatcher.js'
 import { registerWakeupTools } from './dsh-tools.js'
 import { StorageDomainWakeupRepository, WAKEUP_DOMAIN_SPEC } from './storage-domain-repo.js'
+
+function defaultDshScriptsDir(): string {
+  if (process.env.DSH_PROFILE_DIR) {
+    return join(process.env.DSH_PROFILE_DIR, 'noema-wakeup', 'scripts')
+  }
+  return join(homedir(), '.dsh', 'noema-wakeup', 'scripts')
+}
 
 function createCordisLogger(ctx: DshContext): Logger {
   return {
@@ -67,13 +76,29 @@ export function mountCordisPlugin(
   let domainHandle: DshStorageDomainHandle | undefined
   let serviceInstance: WakeupService | undefined
   let unregisterTools: (() => void) | undefined
+  let disposed = false
   const eventUnsubscribers: Array<() => void> = []
+  const pendingTurnEndSessions = new Set<string>()
+
+  const notifyTurnEnd = (service: WakeupService, sessionId: string) => {
+    if (pendingTurnEndSessions.has(sessionId)) return
+    pendingTurnEndSessions.add(sessionId)
+    queueMicrotask(() => {
+      pendingTurnEndSessions.delete(sessionId)
+    })
+    void service.onSessionTurnEnd(sessionId)
+  }
 
   const ready = (async (): Promise<WakeupService> => {
     let repository: WakeupRepository
     if (ctx.storageDomain !== undefined) {
-      domainHandle = await ctx.storageDomain.open(WAKEUP_DOMAIN_SPEC)
-      repository = new StorageDomainWakeupRepository(domainHandle)
+      const opened = await ctx.storageDomain.open(WAKEUP_DOMAIN_SPEC)
+      if (disposed) {
+        await opened.close()
+        throw new Error('Plugin disposed before initialization completed')
+      }
+      domainHandle = opened
+      repository = new StorageDomainWakeupRepository(opened)
     } else {
       logger.warn('ctx.storageDomain is unavailable; falling back to in-memory repository')
       repository = new InMemoryWakeupRepository()
@@ -84,10 +109,20 @@ export function mountCordisPlugin(
       runner: new ChildProcessScriptRunner(),
       streamFactory: new ChildProcessStreamFactory(),
       dispatcher,
-      fs: new LocalFileSystemPort(config.defaultScriptsDir),
+      fs: new LocalFileSystemPort(config.defaultScriptsDir ?? defaultDshScriptsDir()),
       config,
       logger,
     })
+
+    if (disposed) {
+      await service.dispose()
+      if (domainHandle !== undefined) {
+        await domainHandle.close()
+        domainHandle = undefined
+      }
+      throw new Error('Plugin disposed before initialization completed')
+    }
+
     serviceInstance = service
     ;(ctx as unknown as Record<string, unknown>).wakeup = service
 
@@ -98,7 +133,7 @@ export function mountCordisPlugin(
         ctx.on('turn/end', (payload) => {
           const sessionId = extractTurnEndSessionId(payload)
           if (sessionId !== undefined) {
-            void service.onSessionTurnEnd(sessionId)
+            notifyTurnEnd(service, sessionId)
           }
         }),
       )
@@ -109,7 +144,7 @@ export function mountCordisPlugin(
           const sessionId =
             extractTurnEndSessionId(sessionOrPayload) ?? extractTurnEndSessionId(event)
           if (sessionId !== undefined) {
-            void service.onSessionTurnEnd(sessionId)
+            notifyTurnEnd(service, sessionId)
           }
         }),
       )
@@ -121,6 +156,9 @@ export function mountCordisPlugin(
 
   ctx.effect(
     () => async () => {
+      disposed = true
+      const activeService = serviceInstance ?? (await ready.catch(() => undefined))
+
       for (const unsub of eventUnsubscribers) {
         unsub()
       }
@@ -128,7 +166,6 @@ export function mountCordisPlugin(
       unregisterTools?.()
       unregisterTools = undefined
 
-      const activeService = serviceInstance ?? (await ready.catch(() => undefined))
       if (activeService !== undefined) {
         await activeService.dispose()
       }
