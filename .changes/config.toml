@@ -28,7 +28,7 @@ changeset-template = """
     {{ paragraph | join(" ") }}{% endif %}{% endfor %}{% if changeset.summary_paragraphs | length > 1 %}
 {% endif %}"""
 
-[packages."@local/noema-harness"]
+[packages."@noegenesis/harness"]
 path = "."
 resolver = "nodejs"
 
