@@ -9,7 +9,7 @@
 | 插件语言与运行时 | **TypeScript + Node.js (ESM)** | DSH Host 基于 TypeScript / Node.js（Electron 运行时 + Cordis 插件框架），Host Bundle 需以 ESM 形式被 DSH Loader 直接加载并与 `@deepseek-ai/dsh-*` 强类型交互；核心工作是轻量调度、状态编排与子进程拉起，无 CPU 密集瓶颈，引入 Rust / `napi-rs` 会增加跨平台 Electron ABI 与安装构建审批成本，收益远低于开销。 |
 | 包管理 | **pnpm** | 与 DSH 插件打包/安装链路及前端工程约定保持一致。 |
 | 代码规范与格式化 | **Biome** | 单工具同时负责 lint 与 format，配置统一；采用 2 空格缩进、单引号，`.ts`/`.tsx` 文件名使用 `kebab-case`。 |
-| 类型检查与构建 | **`tsrs`（类型检查）+ `tsc`（或 `tsrs` 构建输出）** | 类型检查采用实验性的 `tsrs`（Oxc 生态的 Rust 移植版 TypeScript 类型检查器，`tsrs --noEmit -p tsconfig.json`）以获得极致检查速度；`strict: true` 编译输出纯 ESM `.js` + `.d.ts`，保证 DSH Desktop / CLI 零运行时转译即可加载（如 `tsrs` 产物与 DSH 存在边缘兼容差异，构建 emit 可回退 `tsc`，类型检查继续由 `tsrs` 承担）。 |
+| 类型检查与构建 | **`tsrs`** | 统一使用 `tsrs`（Oxc 生态的 Rust 移植版 TypeScript 编译器）承担类型检查（`tsrs --noEmit -p tsconfig.json`）与严格模式 ESM 构建输出（`tsrs -p tsconfig.json`，输出 `.js` + `.d.ts` + `.js.map`），不保留冗余 `typescript`/`tsc` 依赖，保证 DSH Desktop / CLI 零运行时转译即可加载。 |
 | 单元测试 | **Vitest** | 原生支持 TS + ESM，适合对 `domain/` 纯逻辑与存储适配做快速回归验证。 |
 | 结构化运行态持久化 | **DSH `ctx.storageDomain`**（`@deepseek-ai/dsh-storage-domain`） | DSH 官方持久化方案，Zod Schema 校验、内存同步读、写入即落盘 SQLite/JSON、原生跟随插件卸载与热重载；无需在 DSH 插件内额外引入独立数据库引擎（如未来抽离为脱离 DSH 的独立本地守护进程，再优先评估嵌入式 Turso Database）。 |
 | 可复用脚本资产持久化 | **本地文件系统（透明文件）** | 脚本源码以普通文件落盘，Agent 可直接用常规读写、编辑与 Shell 工具编写、复用、组合与调试，不锁死在黑盒数据库里。 |

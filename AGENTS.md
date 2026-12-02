@@ -17,4 +17,4 @@
 - **核心红线（注意力的控制权反转）**：外部平台（如 QQ 等，由 `qq-cli` 等基建 CLI 接入）只能提供或注入上下文，**严禁绕过 Agent 预设规则直接触发 `agent.followup()` / `agent.steer()`**；Followup 在且仅在 Agent 自己预设的持久化规则满足时触发。
 - **最大自由度原则**：优先赋予 Agent 最大的表达与自治自由。不自造受限 DSL，不限制脚本语言与外部 CLI 调用，不强加不可关闭的“保姆式”硬限流；所有限制性策略默认保持轻量或可选配置。
 - **模块与宿主边界**：业务判定（`domain/`）与 I/O、DSH 宿主调用（`adapters/`）解耦并可独立单测；严禁向 DSH Session log 写入自定义事件类型，持久化运行态统一走 DSH `ctx.storageDomain`。
-- **工程约定**：TypeScript（ESM）+ pnpm + Biome（2 空格缩进、单引号）+ `tsrs`（实验性类型检查）+ Vitest；`.ts`/`.tsx` 文件名使用 `kebab-case`；提交前需通过 lint、format、typecheck 与测试。
+- **工程约定**：TypeScript（ESM）+ pnpm + Biome（2 空格缩进、单引号）+ `tsrs`（类型检查与 ESM 构建）+ Vitest；`.ts`/`.tsx` 文件名使用 `kebab-case`；提交前需通过 lint、format、typecheck 与测试。

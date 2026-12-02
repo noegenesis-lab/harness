@@ -39,5 +39,5 @@ jobs:
       - name: Run tests (Vitest)
         run: pnpm run test
 
-      - name: Build bundle (tsc)
+      - name: Build bundle (tsrs)
         run: pnpm run build
