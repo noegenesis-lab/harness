@@ -1,0 +1,58 @@
+{
+  "name": "@noegenesis/harness-dsh",
+  "version": "0.0.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/noegenesis-lab/harness.git",
+    "directory": "packages/dsh"
+  },
+  "homepage": "https://github.com/noegenesis-lab/harness/tree/main/packages/dsh#readme",
+  "bugs": {
+    "url": "https://github.com/noegenesis-lab/harness/issues"
+  },
+  "description": "Autonomous persistent script-gated wakeup and context injection plugin for DeepSeek Harness",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "dsh-bundle",
+    "cordis",
+    "ai-agent",
+    "autonomous-wakeup",
+    "context-injection"
+  ],
+  "icon": "./icon.svg",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "dist",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "README.zh.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "dependencies": {
+    "@noegenesis/harness-core": "workspace:*"
+  },
+  "scripts": {
+    "build": "tsrs -p tsconfig.json",
+    "typecheck": "tsrs --noEmit -p tsconfig.json"
+  }
+}

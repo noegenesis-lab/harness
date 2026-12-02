@@ -1,0 +1,4 @@
+- insert:
+    - id: noema-harness
+      name: '@noegenesis/harness-dsh'
+      config: {}

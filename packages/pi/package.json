@@ -1,0 +1,43 @@
+{
+  "name": "@noegenesis/harness-pi",
+  "version": "0.0.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/noegenesis-lab/harness.git",
+    "directory": "packages/pi"
+  },
+  "homepage": "https://github.com/noegenesis-lab/harness/tree/main/packages/pi#readme",
+  "bugs": {
+    "url": "https://github.com/noegenesis-lab/harness/issues"
+  },
+  "description": "Autonomous persistent script-gated wakeup and context injection extension for Pi Coding Agent",
+  "keywords": [
+    "pi-coding-agent",
+    "pi-extension",
+    "ai-agent",
+    "autonomous-wakeup",
+    "context-injection"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "README.zh.md"
+  ],
+  "dependencies": {
+    "@noegenesis/harness-core": "workspace:*"
+  },
+  "scripts": {
+    "build": "tsrs -p tsconfig.json",
+    "typecheck": "tsrs --noEmit -p tsconfig.json"
+  }
+}

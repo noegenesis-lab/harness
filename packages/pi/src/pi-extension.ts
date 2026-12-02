@@ -1,0 +1,136 @@
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import {
+  ChildProcessScriptRunner,
+  ChildProcessStreamFactory,
+  createWakeupToolSpecs,
+  JsonFileWakeupRepository,
+  LocalFileSystemPort,
+  type Logger,
+  type WakeupPluginConfig,
+  type WakeupRepository,
+  WakeupService,
+} from '@noegenesis/harness-core'
+import type { PiExtensionAPI, PiExtensionContext } from './pi-host-types.js'
+import { PiSessionDispatcher } from './pi-session-dispatcher.js'
+
+export interface PiWakeupExtensionOptions extends WakeupPluginConfig {
+  /** Custom path to the atomic JSON persistence file. */
+  readonly stateFilePath?: string
+  /** Optional custom repository override (useful for testing). */
+  readonly repository?: WakeupRepository
+  /** Default session identifier used when Pi context omits sessionId. */
+  readonly defaultSessionId?: string
+  readonly logger?: Logger
+}
+
+export interface PiExtensionHandle {
+  readonly ready: Promise<WakeupService>
+}
+
+function defaultPiStateFilePath(): string {
+  if (process.env.NOEMA_WAKEUP_STATE_FILE) {
+    return process.env.NOEMA_WAKEUP_STATE_FILE
+  }
+  return join(homedir(), '.pi', 'agent', 'noema-wakeup', 'state.json')
+}
+
+function defaultPiScriptsDir(): string {
+  if (process.env.NOEMA_WAKEUP_SCRIPTS_DIR) {
+    return process.env.NOEMA_WAKEUP_SCRIPTS_DIR
+  }
+  return join(homedir(), '.pi', 'agent', 'noema-wakeup', 'scripts')
+}
+
+/**
+ * Mounts the autonomous wakeup engine onto a Pi Coding Agent ExtensionAPI instance.
+ */
+export function mountPiExtension(
+  pi: PiExtensionAPI,
+  options: PiWakeupExtensionOptions = {},
+): PiExtensionHandle {
+  let activeSessionId = options.defaultSessionId ?? 'pi-session'
+  let serviceInstance: WakeupService | undefined
+
+  const dispatcher = new PiSessionDispatcher(pi, () => activeSessionId)
+  const scriptsDir = options.defaultScriptsDir ?? defaultPiScriptsDir()
+
+  const ready = (async (): Promise<WakeupService> => {
+    const repository =
+      options.repository ??
+      (await JsonFileWakeupRepository.open(options.stateFilePath ?? defaultPiStateFilePath()))
+
+    const service = new WakeupService({
+      repository,
+      runner: new ChildProcessScriptRunner(),
+      streamFactory: new ChildProcessStreamFactory(),
+      dispatcher,
+      fs: new LocalFileSystemPort(scriptsDir),
+      config: options,
+      ...(options.logger === undefined ? {} : { logger: options.logger }),
+    })
+    serviceInstance = service
+    await service.start()
+    return service
+  })()
+
+  // Register tools synchronously at extension init; each execution awaits `ready`.
+  const placeholderSpecs = createWakeupToolSpecs(null as unknown as WakeupService)
+  for (const template of placeholderSpecs) {
+    pi.registerTool({
+      name: template.name,
+      label: template.label,
+      description: template.description,
+      parameters: template.parameters,
+      async execute(_toolCallId, params, signal, _onUpdate, ctx?: PiExtensionContext) {
+        if (ctx?.sessionId !== undefined && ctx.sessionId.length > 0) {
+          activeSessionId = ctx.sessionId
+        }
+        const service = await ready
+        const liveSpec = createWakeupToolSpecs(service).find((s) => s.name === template.name)
+        if (liveSpec === undefined) {
+          throw new Error(`Tool "${template.name}" unavailable`)
+        }
+        const result = await liveSpec.execute(params, {
+          sessionId: activeSessionId,
+          ...(signal === undefined ? {} : { signal }),
+        })
+        return {
+          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+          details: result,
+        }
+      },
+    })
+  }
+
+  pi.on('agent_end', async (_event, ctx) => {
+    if (ctx?.sessionId !== undefined && ctx.sessionId.length > 0) {
+      activeSessionId = ctx.sessionId
+    }
+    const service = serviceInstance ?? (await ready.catch(() => undefined))
+    if (service !== undefined) {
+      await service.onSessionTurnEnd(activeSessionId)
+    }
+  })
+
+  pi.on('session_shutdown', async () => {
+    const service = serviceInstance ?? (await ready.catch(() => undefined))
+    if (service !== undefined) {
+      await service.dispose()
+    }
+  })
+
+  return { ready }
+}
+
+/** Create a customized Pi extension function with explicit options. */
+export function createPiWakeupExtension(options: PiWakeupExtensionOptions = {}) {
+  return function piWakeupExtension(pi: PiExtensionAPI): void {
+    void mountPiExtension(pi, options)
+  }
+}
+
+/** Default Pi Coding Agent extension entry point. */
+export default function piWakeupExtension(pi: PiExtensionAPI): void {
+  void mountPiExtension(pi)
+}

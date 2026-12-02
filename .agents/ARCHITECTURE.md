@@ -16,34 +16,19 @@
 | 规则脚本执行器 | **通用子进程运行器** | 规则脚本需要自由调用 `qq-cli` 等本地基建 CLI 或任意工具，且不限定脚本语言（JS/TS/Python/Shell/可执行文件）。JS/TS 默认复用当前 Node/Electron 运行时（`ELECTRON_RUN_AS_NODE=1`）执行，避免额外环境依赖。 |
 | Web 管理 UI（后续阶段） | **React + TypeScript（DSH Client Slots）** | 一期先交付 Host 插件与 Agent 工具面；后续按需通过 DSH Client Slot 扩展，使用宿主 `--dsw-alias-*` 主题 token，禁止 iframe。 |
 
-## 模块边界与依赖方向
+## Monorepo 包结构与依赖方向
 
-依赖严格单向流动：`adapters/` → `services/` → `domain/`。
+依赖严格单向流动：宿主适配包（`packages/dsh`、`packages/pi`，以及后续 `packages/agy`）→ 核心包（`packages/core`）；在 `packages/core` 内部同样遵循 `runtime/` & `tools/` → `services/` → `domain/`。
 
-```text
-adapters/ (DSH Cordis 入口、Tools、storageDomain、Session 唤醒、子进程执行、可选本地 Ingress)
-    │
-    ▼
-services/ (脚本库管理、规则生命周期、调度器、上下文暂存与合并、Followup 派发编排)
-    │
-    ▼
-domain/   (纯类型与业务判定：规则状态转换、脚本契约解析、触发/合并/预算计算)
-```
-
-- **`domain/`（纯业务逻辑）**：
-  - 定义领域模型（请求/响应、运行态记录、存储记录彼此分离，允许独立演进）与纯判定函数（脚本 stdout 契约解析、上下文合并裁剪、下次运行时间计算、可选护栏校验）。
-  - **可完全脱离 DSH 宿主与文件系统独立单测**。
-- **`services/`（用例编排）**：
-  - 编排脚本读写、规则 CRUD、Dry-run 试跑、定时与事件驱动触发、防重入执行槽位、上下文暂存与 Followup 组装；通过抽象端口（Port 接口）访问存储、脚本执行器与 Session 派发器。
-- **`adapters/`（宿主与外部边界）**：
-  - `cordis` 插件入口：注册 Host 服务、暴露 Agent Tools、监听 DSH 生命周期事件（如 `turn/end`）并用 `ctx.effect()` 归属清理。
-  - `storage-domain` 适配：声明 `defineDomain`（Zod Schema）并完成记录编解码。
-  - `session-dispatcher` 适配：封装 `agent.inject()`、`agent.followup()`、`agent.steer()` 以及通过 `sessionController.resolveAgent()` 唤醒已卸载 Session。
-  - `process-runner` 适配：通过受控子进程执行任意脚本并返回结构化结果。
+| 包 | 职责 |
+| --- | --- |
+| `@noegenesis/harness-core`（`packages/core`） | 宿主无关核心：`domain/` 纯业务逻辑、`services/` 编排与流源托管、`tools/` 6 个规范工具定义、`runtime/` 通用子进程脚本/流执行器、本地文件系统与原子 `JsonFileWakeupRepository`。 |
+| `@noegenesis/harness-dsh`（`packages/dsh`） | DeepSeek Harness Bundle：薄 Cordis 适配、`ctx.storageDomain` 仓储、`agent.inject`/`followup`/`steer` + `sessionController` 派发与 DSH 插件展示元数据。 |
+| `@noegenesis/harness-pi`（`packages/pi`） | Pi Coding Agent Extension：薄 Pi 扩展入口、`pi.sendMessage({ triggerTurn: false })` / `pi.sendUserMessage({ deliverAs })` 派发、`agent_end` & `session_shutdown` 生命周期挂接与原子 JSON 文件持久化。 |
 
 ## 代码禁区
 
-1. **禁止外部通道直连唤醒**：任何外部事件/平台适配代码都不得直接调用 `agent.followup()` 或 `agent.steer()`，只能写入上下文或触发规则评估服务。
-2. **禁止污染 Session log**：禁止通过 `Session.append()` 写入未注册的自定义事件类型（会导致 Session 无法重开，详见 [.agents/evidence/dsh-host-api.md](evidence/dsh-host-api.md)）。
-3. **禁止 `domain/` 产生外部耦合**：`domain/` 禁止导入 `@deepseek-ai/cordis`、`@deepseek-ai/dsh-*` 运行时、`node:fs` 或 `node:child_process`。
-4. **禁止轮询 Agent 状态**：等待执行槽位释放必须订阅 DSH durable 事件（如 `turn/end`），不轮询 `agent/status`。
+1. **禁止外部通道直连唤醒**：任何外部事件/平台适配代码都不得直接调用宿主的 `followup` / `steer`（如 DSH `agent.followup()` 或 Pi `pi.sendUserMessage()`），只能写入上下文或触发规则评估服务。
+2. **禁止污染 DSH Session log**：禁止通过 `Session.append()` 写入未注册的自定义事件类型（会导致 Session 无法重开，详见 [.agents/evidence/dsh-host-api.md](evidence/dsh-host-api.md)）。
+3. **禁止 `packages/core` 引入宿主依赖**：`packages/core` 禁止依赖 DSH、Pi 或任何特定宿主 SDK；`domain/` 禁止依赖文件系统或 `node:child_process`。
+4. **禁止轮询 Agent 状态**：等待执行槽位释放必须订阅宿主 durable/生命周期事件（DSH `turn/end`、Pi `agent_end`），不轮询状态。

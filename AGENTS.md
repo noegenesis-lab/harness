@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`noema-harness` 是面向 DeepSeek Harness (DSH) 的自主持久化唤醒插件：让 Agent 通过可复用、可持久化的脚本自主决定何时触发 Followup 以及注入哪些上下文，实现持续自主工作。
+`noema-harness` 是多宿主自主持久化唤醒插件套件（pnpm Monorepo）：让智能体在 DeepSeek Harness (`@noegenesis/harness-dsh`)、Pi Coding Agent (`@noegenesis/harness-pi`) 等宿主中通过可复用、可持久化的脚本自主决定何时触发 Followup 以及注入哪些上下文，实现持续自主工作。
 
 ## 主题导航
 
