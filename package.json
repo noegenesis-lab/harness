@@ -1,6 +1,7 @@
 {
   "name": "@noegenesis/harness-monorepo",
   "private": true,
+  "license": "MIT",
   "packageManager": "pnpm@12.3.1",
   "type": "module",
   "scripts": {

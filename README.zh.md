@@ -14,6 +14,7 @@
 | --- | --- | --- |
 | [`@noegenesis/harness-dsh`](packages/dsh/README.zh.md) | **DeepSeek Harness (DSH)** | 原生 DSH 插件 Bundle，对接 `storageDomain`、`agent.inject()` / `followup()` / `steer()` 与休眠 Session 恢复。 |
 | [`@noegenesis/harness-pi`](packages/pi/README.zh.md) | **Pi Coding Agent** | 原生 Pi 扩展，对接 `pi.sendMessage({ triggerTurn: false })`、`pi.sendUserMessage({ deliverAs })`、`agent_end` 与原子本地持久化。 |
+| [`@noegenesis/harness-agy`](packages/agy/README.zh.md) | **Google Antigravity (`agy`)** | 原生 Antigravity 插件，由常驻 Sidecar 守护进程、stdio MCP Server、`PreInvocation`/`Stop` Hooks 与 `agentapi` 唤醒组成。 |
 | [`@noegenesis/harness-core`](packages/core/README.md) | **宿主无关核心引擎** | 共享规则引擎、脚本 I/O 契约、通用 `ndjson`/`line` 流源托管、延迟上下文物化与统一工具定义。 |
 
 ## 核心设计
@@ -29,3 +30,4 @@
 
 - [DeepSeek Harness 使用指南（`@noegenesis/harness-dsh`）](packages/dsh/README.zh.md)
 - [Pi Coding Agent 使用指南（`@noegenesis/harness-pi`）](packages/pi/README.zh.md)
+- [Google Antigravity 使用指南（`@noegenesis/harness-agy`）](packages/agy/README.zh.md)

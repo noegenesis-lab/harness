@@ -25,6 +25,7 @@
 | `@noegenesis/harness-core`（`packages/core`） | 宿主无关核心：`domain/` 纯业务逻辑、`services/` 编排与流源托管、`tools/` 6 个规范工具定义、`runtime/` 通用子进程脚本/流执行器、本地文件系统与原子 `JsonFileWakeupRepository`。 |
 | `@noegenesis/harness-dsh`（`packages/dsh`） | DeepSeek Harness Bundle：薄 Cordis 适配、`ctx.storageDomain` 仓储、`agent.inject`/`followup`/`steer` + `sessionController` 派发与 DSH 插件展示元数据。 |
 | `@noegenesis/harness-pi`（`packages/pi`） | Pi Coding Agent Extension：薄 Pi 扩展入口、`pi.sendMessage({ triggerTurn: false })` / `pi.sendUserMessage({ deliverAs })` 派发、`agent_end` & `session_shutdown` 生命周期挂接与原子 JSON 文件持久化。 |
+| `@noegenesis/harness-agy`（`packages/agy`） | Google Antigravity Plugin：Sidecar 常驻守护（`sidecars/wakeup-daemon/sidecar.json`）+ 本地 Unix Socket IPC + 零依赖 Stdio MCP Server（`mcp_config.json`）+ `PreInvocation`/`Stop` Hooks（`hooks.json`）+ 官方 `agentapi` 派发器。 |
 
 ## 代码禁区
 
