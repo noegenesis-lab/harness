@@ -45,6 +45,7 @@
   },
   "files": [
     "dist",
+    "assets",
     "plugin.json",
     "mcp_config.json",
     "hooks.json",

@@ -1,5 +1,7 @@
 {
   "name": "noema-harness",
+  "version": "0.1.1",
+  "logo": "assets/logo.svg",
   "author": {
     "name": "Noegenesis Lab",
     "url": "https://github.com/noegenesis-lab"
