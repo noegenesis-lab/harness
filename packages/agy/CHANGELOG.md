@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.1.1 -->
+## v0.1.1
+
+### Bug Fixes
+
+- [`16fdb64`](https://github.com/noegenesis-lab/harness/commit/16fdb6444e348a7a6cea5255a8e1361d8ef64ad5): Add `version` and `logo` (`assets/logo.svg`) to `packages/agy/plugin.json` and include `assets/` in the published package so `agy plugin validate --strict` passes with zero warnings. ([#8](https://github.com/noegenesis-lab/harness/pull/8) by @fu050409)
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.1.0 -->
 ## v0.1.0
 
