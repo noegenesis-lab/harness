@@ -5,6 +5,10 @@
   "publishConfig": {
     "access": "public"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/noegenesis-lab/harness.git"
+  },
   "description": "Autonomous persistent script-gated wakeup and context injection plugin for DeepSeek Harness",
   "type": "module",
   "exports": {
