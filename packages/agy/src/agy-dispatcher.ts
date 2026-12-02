@@ -1,5 +1,8 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import type { DispatchMetadata, RuleTarget, SessionDispatcher } from '@noegenesis/harness-core'
 
 export interface PendingInjection {
@@ -17,6 +20,61 @@ export interface AgentApiClient {
 
 const DEFAULT_AGENTAPI_TIMEOUT_MS = 30_000
 const MAX_PENDING_INJECTIONS_PER_CONVERSATION = 100
+
+/**
+ * Resolve the `agentapi` executable path with automatic discovery across standard Antigravity
+ * installation directories so MCP servers / daemons whose `PATH` omits `antigravity-cli/bin`
+ * or `antigravity/bin` still find the binary cleanly.
+ */
+export function resolveAgentApiBin(
+  explicitBin?: string,
+  env: NodeJS.ProcessEnv = process.env,
+  fileExists: (path: string) => boolean = existsSync,
+): string {
+  const fromArg = explicitBin?.trim()
+  if (fromArg) return fromArg
+
+  const fromEnv = env.AGENTAPI_BIN?.trim()
+  if (fromEnv) return fromEnv
+
+  const fromAgyExe = env.ANTIGRAVITY_AGENTAPI_EXE?.trim()
+  if (fromAgyExe) return fromAgyExe
+
+  const exeName = process.platform === 'win32' ? 'agentapi.exe' : 'agentapi'
+  const home = env.HOME?.trim() || env.USERPROFILE?.trim() || homedir()
+  const candidates: string[] = []
+  const appDataDir = env.ANTIGRAVITY_APP_DATA_DIR?.trim()
+  if (appDataDir) {
+    candidates.push(join(appDataDir, 'bin', exeName))
+  }
+  candidates.push(
+    join(home, '.gemini', 'antigravity', 'bin', exeName),
+    join(home, '.gemini', 'antigravity-cli', 'bin', exeName),
+    join(home, '.gemini', 'antigravity-ide', 'bin', exeName),
+  )
+
+  for (const candidate of candidates) {
+    if (fileExists(candidate)) {
+      return candidate
+    }
+  }
+
+  return 'agentapi'
+}
+
+function formatAgentApiError(
+  subcommand: 'send-message' | 'new-conversation',
+  exitCode: number | null,
+  stdout: string,
+  stderr: string,
+): string {
+  const detail = stderr.trim() || stdout.trim()
+  const base = `agentapi ${subcommand} failed (exit=${exitCode ?? 'null'}): ${detail}`
+  if (detail.includes('ANTIGRAVITY_LS_ADDRESS')) {
+    return `${base} (Idle background wakeups via agentapi require an Antigravity App Sidecar environment with ANTIGRAVITY_LS_ADDRESS; in agy CLI, use turn_end rules via the Stop hook or inject via the PreInvocation hook.)`
+  }
+  return base
+}
 
 function runCommandCapture(
   command: string,
@@ -76,10 +134,14 @@ function runCommandCapture(
  * with optional HTTP fallback to `ConversationService/CreateConversation` for new conversations.
  */
 export class CliAgentApiClient implements AgentApiClient {
+  private readonly agentApiBin: string
+
   constructor(
-    private readonly agentApiBin = process.env.AGENTAPI_BIN ?? 'agentapi',
+    agentApiBin?: string,
     private readonly timeoutMs = DEFAULT_AGENTAPI_TIMEOUT_MS,
-  ) {}
+  ) {
+    this.agentApiBin = resolveAgentApiBin(agentApiBin)
+  }
 
   async sendMessage(conversationId: string, prompt: string): Promise<void> {
     const res = await runCommandCapture(
@@ -91,9 +153,7 @@ export class CliAgentApiClient implements AgentApiClient {
       throw new Error(`agentapi send-message timed out after ${this.timeoutMs}ms`)
     }
     if (res.exitCode !== 0) {
-      throw new Error(
-        `agentapi send-message failed (exit=${res.exitCode ?? 'null'}): ${res.stderr.trim() || res.stdout.trim()}`,
-      )
+      throw new Error(formatAgentApiError('send-message', res.exitCode, res.stdout, res.stderr))
     }
   }
 
@@ -142,9 +202,7 @@ export class CliAgentApiClient implements AgentApiClient {
     if (res.timedOut) {
       throw new Error(`agentapi new-conversation timed out after ${this.timeoutMs}ms`)
     }
-    throw new Error(
-      `agentapi new-conversation failed (exit=${res.exitCode ?? 'null'}): ${res.stderr.trim() || res.stdout.trim()}`,
-    )
+    throw new Error(formatAgentApiError('new-conversation', res.exitCode, res.stdout, res.stderr))
   }
 }
 

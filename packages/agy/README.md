@@ -9,11 +9,21 @@ Built strictly on Antigravity's official customization primitives—**Sidecar**,
 ## How It Works in Antigravity
 
 - **Sidecar daemon** (`sidecars/wakeup-daemon/sidecar.json`): In **Antigravity App**, runs persistently alongside Antigravity, hosting the rule scheduler, managed foreground CLI streams (`ndjson`/`line`), atomic JSON state (`$PLUGIN_DATA/state.json`), and a local Unix socket (`$PLUGIN_DATA/wakeup.sock`).
-- **MCP Server with Embedded Fallback** (`mcp_config.json`): Exposes the six `wakeup_*` tools over stdio and forwards calls to the external Sidecar over local IPC. In **`agy` CLI** (where Antigravity does not auto-launch plugin Sidecars), the MCP server automatically detects that no external Sidecar is running and hosts the embedded wakeup daemon + `wakeup.sock` in-process so timers, managed streams, Hooks, and `agentapi` wakeups work out of the box.
+- **MCP Server with Embedded Fallback** (`mcp_config.json`): Exposes the six `wakeup_*` tools over stdio and forwards calls to the external Sidecar over local IPC. In **`agy` CLI** (where Antigravity does not auto-launch plugin Sidecars), the MCP server automatically detects that no external Sidecar is running and hosts the embedded wakeup daemon + `wakeup.sock` in-process so timers, managed streams, and Hooks work out of the box.
 - **Hooks** (`hooks.json`):
-  - `PreInvocation`: Drains non-waking `inject` context queued by the daemon and injects it as `injectSteps` before the next model step.
-  - `Stop`: Notifies the daemon of `turn_end`; if a `turn_end` rule decides to continue, returns `{ "decision": "continue", "reason": "..." }` inline.
-- **Background Followups (`agentapi`)**: When a timer or stream rule triggers `followup` / `steer`, the daemon wakes the target conversation via `agentapi send-message` or opens a fresh conversation via `agentapi new-conversation`.
+  - `PreInvocation`: Tracks the active conversation ID automatically, drains non-waking `inject` context queued by the daemon, and injects it as `injectSteps` before the next model step.
+  - `Stop`: Notifies the daemon of `turn_end`; if a `turn_end` rule decides to continue (and the turn was not user-canceled or already in a continuation), returns `{ "decision": "continue", "reason": "..." }` inline.
+- **Background Followups (`agentapi`)**: In **Antigravity App Sidecars** (where `ANTIGRAVITY_LS_ADDRESS` is provided by the host), when a timer or stream rule triggers `followup` / `steer` while idle, the daemon wakes the target conversation via `agentapi send-message` or opens a fresh conversation via `agentapi new-conversation`.
+
+## Antigravity App vs `agy` CLI Capabilities
+
+| Capability | Antigravity App (with Sidecar enabled) | `agy` CLI (embedded daemon in MCP) |
+| --- | --- | --- |
+| All 6 `wakeup_*` MCP tools & `wakeup_rule_test` | Supported | Supported |
+| Timers, cron, managed CLI streams (`noop` / `stage` / `inject`) | Supported | Supported (while CLI session is open) |
+| Non-waking `inject` (`PreInvocation` Hook) | Supported | Supported |
+| Autonomous `turn_end` continuation (`Stop` Hook) | Supported | Supported |
+| Idle background `followup` / `steer` via `agentapi` | Supported | Not available (`agy` CLI isolates `ANTIGRAVITY_LS_ADDRESS` from MCP subprocesses) |
 
 ## Installation
 
@@ -58,7 +68,7 @@ Exposes the same six tools as the DSH and Pi packages via MCP:
 | `NOEMA_WAKEUP_DATA_DIR` | `$PLUGIN_DATA` or `~/.gemini/noema-wakeup` | Directory holding `state.json`, `wakeup.sock`, and default scripts. |
 | `NOEMA_WAKEUP_PAUSED` | `false` | Set to `1` or `true` to pause all automatic timers and streams in the daemon. |
 | `NOEMA_WAKEUP_EMBEDDED_SIDECAR` | `true` | Set to `0` or `false` to prevent the MCP server from starting an embedded daemon when no external Sidecar is running. |
-| `AGENTAPI_BIN` | `agentapi` | Override path to Antigravity's `agentapi` executable. |
+| `AGENTAPI_BIN` | Auto-resolved (`ANTIGRAVITY_AGENTAPI_EXE`, `~/.gemini/antigravity*/bin/agentapi`, or `PATH`) | Override path to Antigravity's `agentapi` executable. |
 
 ## Notes on Antigravity Semantics
 

@@ -12,6 +12,7 @@ export interface AntigravityHookInput {
   readonly conversationId?: string
   readonly hookEventName?: string
   readonly continuationActive?: boolean
+  readonly terminationReason?: string
 }
 
 export interface RunHookOptions {
@@ -95,6 +96,9 @@ export async function runStopHook(
           ...(input.continuationActive === undefined
             ? {}
             : { continuationActive: input.continuationActive }),
+          ...(input.terminationReason === undefined
+            ? {}
+            : { terminationReason: input.terminationReason }),
         },
       },
       STOP_HOOK_IPC_TIMEOUT_MS,
