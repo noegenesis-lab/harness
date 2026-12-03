@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.2.0 -->
+## v0.2.0
+
+### Bug Fixes
+
+- [`8b402a8`](https://github.com/noegenesis-lab/harness/commit/8b402a8b29d31942de953daf0cdc61e70278c47e): Harden cross-harness delegation drivers and orchestration: guard `child.stdin` against unhandled `EPIPE`, fix FIFO queued-turn settlement and `running` state inversion races in `PiRpcDriver`/`DshRpcDriver`/`AgyAcpDriver`, lock `DelegationService.spawn()` and prevent orphan child leaks on concurrent `dispose()`, isolate `on_group_settled` rules and summaries by `parentSessionId`, atomically write DSH overlay patch files with shorter `close` timeouts, add `SIGKILL` escalation on handshake failure and oneshot shutdown, and allow empty-string CLI arguments in persisted `extraArgs`. ([#16](https://github.com/noegenesis-lab/harness/pull/16) by @fu050409)
+
+### New Features
+
+- [`5bc01e7`](https://github.com/noegenesis-lab/harness/commit/5bc01e7f70c95cfeec6e672975f10d0d29dfe588): Add persistent, multi-turn cross-harness subagent delegation (`delegate_spawn`, `delegate_send`, `delegate_manage`) across DSH, Pi, and Antigravity with built-in bidirectional stdio drivers (`pi --mode rpc`, `agy acp --stdio`, `dsh --profile headless --patch <noema-dsh-rpc>`, and `custom` `jsonl`/`oneshot`), zero-subprocess built-in `delegation_notify` rules (`on_turn`, `on_group_settled`, `manual`), automatic output spilling, and cold-resume via `remoteSessionId`. ([#14](https://github.com/noegenesis-lab/harness/pull/14) by @fu050409)
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.1.0 -->
 ## v0.1.0
 
