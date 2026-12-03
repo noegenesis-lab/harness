@@ -42,9 +42,13 @@
      - `agy --help` 明确声明：`--input-format stream-json` 从 `stdin` 逐行读取 NDJSON 消息并逐轮执行，且要求搭配 `--output-format stream-json`。
      - 支持 `--conversation` / `-r` / `--resume <id>` 续聊、`--model`、`--effort`、`--mode`（`accept-edits` / `auto` / `plan`）、`--add-dir`、`--sandbox`、`--dangerously-skip-permissions`、`--print-timeout`。
      - **已踩坑提示（实测验证）**：`--print` 会把紧跟其后的参数当作 prompt 文本（例如 `agy --print --input-format stream-json` 会报错 `--print took "--input-format" as its prompt`）；因此 `--input-format` / `--output-format` 必须放在 `--print=""` 之前或将空 prompt 显式附着在 `--print=""` 上。
-  2. **ACP 模式**：`agy acp --stdio`（标准 Agent Client Protocol JSON-RPC 2.0，支持 `--process-per-session`、`--add-dir`、`--agent`、`--sandbox`、`--dangerously-skip-permissions`）。
+  2. **ACP 模式（首选标准协议，已实机握手核实）**：`agy acp --stdio`
+     - 实机握手 `initialize`（`protocolVersion: 1`）返回 `agentInfo: { name: "Antigravity ACP Server", version: "1.5.22" }`。
+     - 实测声明的能力：`loadSession: true`、`promptCapabilities: { image: true, audio: false, embeddedContext: true }`、`sessionCapabilities: { resume: {}, close: {}, load: {}, list: {}, additionalDirectories: {} }`。
+     - 通过标准 JSON-RPC 2.0 `session/new`（`{ cwd, mcpServers: [] }`）、`session/resume` / `session/load`、`session/prompt`、`session/update` 通知、`session/cancel` 与 `session/close` 实现完整多轮双向交互与断点续聊。
+     - **已踩坑提示（实测验证）**：`--app-data-dir` 必须为相对目录名（不能传绝对路径，否则报 `must not be absolute`）；默认启动 `agy acp --stdio` 不应传入该参数。
 - **待联调重验项**：
-  - 本轮核查运行在受限沙盒内（无法访问 `~/.gemini/antigravity-cli/installation_id`），尚未实机抓包 `agy --input-format stream-json --output-format stream-json` 与 `agy acp` 的完整 live wire 帧格式；在编码实现 `AgyDelegationDriver` 前，需在非沙盒终端实测一次最小往返并补齐精确字段契约。
+  - `agy acp --stdio` 已完成 `initialize` 与 `session/new` 路由核对；真实模型调用下的 `session/update` 细粒度事件与 `session/request_permission` 需在非沙盒 live 联调时复核。
 
 ### 3. DeepSeek Harness (`dsh`)
 
