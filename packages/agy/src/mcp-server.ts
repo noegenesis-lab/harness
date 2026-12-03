@@ -4,12 +4,11 @@ import { fileURLToPath } from 'node:url'
 import {
   ChildProcessScriptRunner,
   ChildProcessStreamFactory,
-  CustomCliDriver,
+  createDefaultDelegationDrivers,
   createHarnessToolSpecs,
   DelegationService,
   JsonFileWakeupRepository,
   LocalFileSystemPort,
-  PiRpcDriver,
   WakeupService,
 } from '@noegenesis/harness-core'
 import { type AgentApiClient, AgySessionDispatcher } from './agy-dispatcher.js'
@@ -341,7 +340,7 @@ export class AgyMcpHandler {
         repository: repo,
         wakeupService: service,
         fs: fsPort,
-        drivers: [new PiRpcDriver(), new CustomCliDriver()],
+        drivers: createDefaultDelegationDrivers(),
       })
       try {
         const spec = createHarnessToolSpecs(service, delegation).find((s) => s.name === name)

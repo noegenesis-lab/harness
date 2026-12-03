@@ -3,13 +3,12 @@ import { join } from 'node:path'
 import {
   ChildProcessScriptRunner,
   ChildProcessStreamFactory,
-  CustomCliDriver,
+  createDefaultDelegationDrivers,
   type DelegationDriver,
   DelegationService,
   InMemoryWakeupRepository,
   LocalFileSystemPort,
   type Logger,
-  PiRpcDriver,
   type WakeupPluginConfig,
   type WakeupRepository,
   WakeupService,
@@ -136,7 +135,7 @@ export function mountCordisPlugin(
       repository,
       wakeupService: service,
       fs: fsPort,
-      drivers: config.delegationDrivers ?? [new PiRpcDriver(), new CustomCliDriver()],
+      drivers: config.delegationDrivers ?? createDefaultDelegationDrivers(),
       logger,
     })
 

@@ -1,13 +1,12 @@
 import {
   ChildProcessScriptRunner,
   ChildProcessStreamFactory,
-  CustomCliDriver,
+  createDefaultDelegationDrivers,
   type DelegationDriver,
   DelegationService,
   JsonFileWakeupRepository,
   LocalFileSystemPort,
   type Logger,
-  PiRpcDriver,
   type WakeupPluginConfig,
   type WakeupRepository,
   WakeupService,
@@ -59,7 +58,7 @@ export async function startAgySidecar(options: AgySidecarOptions = {}): Promise<
     repository,
     wakeupService: service,
     fs: fsPort,
-    drivers: options.delegationDrivers ?? [new PiRpcDriver(), new CustomCliDriver()],
+    drivers: options.delegationDrivers ?? createDefaultDelegationDrivers(),
     ...(options.logger === undefined ? {} : { logger: options.logger }),
   })
 
