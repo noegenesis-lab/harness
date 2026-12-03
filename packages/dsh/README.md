@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Autonomous persistent wakeup and script-gated context injection for [DeepSeek Harness (DSH)](https://github.com/deepseek-ai).**
+**Autonomous persistent wakeup, script-gated context injection, and cross-harness multi-turn delegation for [DeepSeek Harness (DSH)](https://github.com/deepseek-ai).**
 
 Unlike traditional event-driven setups where every incoming message interrupts your agent, `@noegenesis/harness-dsh` inverts control of attention: external platforms and local CLIs can only supply context, while **Followup turns fire if and only if your agent's own reusable, persistent rule scripts decide to wake up**.
 
@@ -16,7 +16,8 @@ Unlike traditional event-driven setups where every incoming message interrupts y
   - **Pull / scheduled CLIs** (such as `himalaya` for email, `gh`, `git`, or bounded history queries) via `interval`, `cron`, `once`, dynamic `nextRunAfterMs`, and `turn_end` drivers.
   - **Streaming foreground CLIs** (such as `qq-cli event watch --continuous`, `lark-cli event consume`, `fswatch`, or `tail -f`) via managed `ndjson` / `line` stream sources with optional `batchWindowMs` event coalescing and graceful `SIGINT` shutdown.
 - **Lazy context materialization**: Separate lightweight trigger checks from heavyweight context extraction (for example, scan email envelopes first and read full email bodies only when a rule decides to wake up).
-- **Persistent across restarts**: Rules, script metadata, stream sources, per-rule JSON state (cursors, checkpoints, debounce timers), and staged context persist in DSH storage and resume automatically after restarts. Sleeping or unloaded sessions are restored automatically when a followup fires.
+- **Persistent across restarts**: Rules, script metadata, stream sources, delegations, per-rule JSON state (cursors, checkpoints, debounce timers), and staged context persist in DSH storage and resume automatically after restarts. Sleeping or unloaded sessions are restored automatically when a followup fires.
+- **Cross-harness multi-turn delegation**: Delegate asynchronous multi-turn work from DSH to `agy` (`agy acp --stdio`), `pi` (`pi --mode rpc`), `dsh` (`dsh --profile headless --patch`), or any `custom` CLI (`jsonl`/`oneshot`). Child settlements arrive as `ContextEvent`s (`source: "delegation:<id>"`), routed through built-in zero-subprocess `delegation_notify` rules (`on_turn`, `on_group_settled`) or custom `manual` scripts—preserving attention inversion.
 - **Maximum agent freedom**: No restrictive DSL and no mandatory throttling walls. Limits such as cooldowns, hourly budgets, TTLs, and consecutive-error pauses are strictly opt-in.
 
 ## Installation
@@ -43,9 +44,13 @@ Once enabled, simply describe what you want your agent to monitor or work on per
 
 > "Create a `turn_end` rule that checks CI status after each turn and wakes this session with the next failing test log until all checks pass, then deactivates itself."
 
+### Example 4: Cross-harness parallel delegation (`dsh → agy + pi`)
+
+> "Delegate architecture research to `agy` and refactoring tests to `pi` under the same `groupId` with `notify: "on_group_settled"`. Wait until both settle before waking me with their combined outputs, then follow up with `delegate_send` if any follow-up questions remain."
+
 ## Agent Tools
 
-The plugin registers six tools for your agent:
+The plugin registers nine tools for your agent:
 
 | Tool | Purpose |
 | --- | --- |
@@ -55,6 +60,9 @@ The plugin registers six tools for your agent:
 | `wakeup_rule_list` | List all persistent rules or inspect a single rule's state, staged context count, and latest evaluation summary. |
 | `wakeup_rule_control` | Pause, resume, delete, or manually evaluate a rule (`run_now`). |
 | `wakeup_rule_test` | Dry-run a rule and its lazy context scripts against live data or sample events without modifying persisted state or waking any session. |
+| `delegate_spawn` | Spawn a persistent, asynchronous multi-turn subagent on `pi`, `agy`, `dsh`, or `custom` (`jsonl`/`oneshot`), optionally binding an `on_turn` or `on_group_settled` notification rule (`manual` emits events only). |
+| `delegate_send` | Send a follow-up prompt or steering message to an existing delegation (automatically cold-resumes idle sessions via `remoteSessionId` after host restarts). |
+| `delegate_manage` | List/inspect delegations, read spilled full turn outputs (`read_output`), `abort` an active turn without closing the session, or `close`/`cancel` and clean up auto-bound rules. |
 
 ## Script I/O Contract
 

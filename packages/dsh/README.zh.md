@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**面向 DeepSeek Harness (DSH) 的自主持久化唤醒与上下文注入插件。**
+**面向 DeepSeek Harness (DSH) 的自主持久化唤醒、上下文注入与跨 Harness 多轮子 Agent 委派插件。**
 
 不同于传统事件驱动模式（每条外部消息都直接打断智能体），`@noegenesis/harness-dsh` 将**注意力的控制权交还给智能体**：QQ、邮件、飞书等外部平台与本地 CLI 只能提供或注入上下文，**在且仅在智能体自己预设的可复用、持久化规则脚本判定满足时，才触发 Followup 唤醒**。
 
@@ -16,7 +16,8 @@
   - **拉取 / 自调度型 CLI**（如 `himalaya` 邮件 CLI、`gh`、`git` 等）：支持 `interval`、`cron`、`once`、脚本动态返回 `nextRunAfterMs` 以及 `turn_end` 会话轮次钩子。
   - **前台流式 CLI**（如 `qq-cli event watch --continuous`、`lark-cli event consume`、`fswatch`、`tail -f` 等）：支持通用托管流源（`ndjson` / `line` 解析）、可选 `batchWindowMs` 高频事件合批、断线退避重启与卸载 `SIGINT` 优雅退出。
 - **延迟物化与上下文合并**：支持将轻量的「触发判定」与较重的「上下文抓取」拆分复用（例如先用 `himalaya` 查信封列表，仅在决定唤醒时再拉取命中邮件的正文），唤醒时自动合并此前暂存的上下文。
-- **跨重启持久化与休眠恢复**：规则、脚本索引、流源、脚本自持状态（游标、checkpoint、防抖时间戳）与暂存上下文均持久化保存；重启后自动续跑，触发唤醒时自动恢复已休眠/卸载的目标 Session（也支持路由到指定 Session 或新建 Session）。
+- **跨重启持久化与休眠恢复**：规则、脚本索引、流源、委派记录、脚本自持状态（游标、checkpoint、防抖时间戳）与暂存上下文均持久化保存；重启后自动续跑，触发唤醒时自动恢复已休眠/卸载的目标 Session（也支持路由到指定 Session 或新建 Session）。
+- **跨 Harness 多轮双向子 Agent 委派**：可从 DSH 异步调度 `agy`（`agy acp --stdio`）、`pi`（`pi --mode rpc`）、`dsh`（`dsh --profile headless --patch`）或任意 `custom` CLI（`jsonl` / `oneshot`）。子端每轮收敛、失败或退出统一转为 `ContextEvent`（`source: "delegation:<id>"`），经内置零子进程规则（`on_turn` / `on_group_settled`）或自定义 `manual` 脚本路由，严守注意力控制权反转。
 - **最大自由度**：不自造受限 DSL，不默认施加硬性冷却或唤醒配额限制；冷却、小时预算、TTL 与连续错误自动暂停均作为可选配置按需开启。
 
 ## 安装
@@ -43,9 +44,13 @@
 
 > “建一条 `turn_end` 规则：每轮结束后自动跑一次测试检查脚本，如果还有失败用例就把失败日志注入下一轮继续修，全部通过后自动停用该规则。”
 
+### 示例 4：跨 Harness 并行委派与多轮协作（`dsh → agy + pi`）
+
+> “用同一个 `groupId` 和 `notify: "on_group_settled"`，并行委派 `agy` 做方案调研、`pi` 跑代码重构；等两者全部收敛后再一次性合并结果唤醒我，必要时我再用 `delegate_send` 继续多轮追问。”
+
 ## 智能体工具一览
 
-插件向智能体提供 6 个工具：
+插件向智能体提供 9 个工具：
 
 | 工具名 | 用途 |
 | --- | --- |
@@ -55,6 +60,9 @@
 | `wakeup_rule_list` | 查看全部持久化规则，或查询单条规则的当前状态、暂存上下文条数与最近一次评估摘要。 |
 | `wakeup_rule_control` | 暂停、恢复、删除规则，或立即手动触发一次评估（`run_now`）。 |
 | `wakeup_rule_test` | **Dry-run 试跑**：真实执行规则脚本与延迟上下文脚本并返回决策与消息预览，但不改写持久化状态、不唤醒任何会话。 |
+| `delegate_spawn` | 在 `pi`、`agy`、`dsh` 或 `custom` 上异步启动持久化多轮子 Agent，支持 `on_turn`（每轮唤醒）、`on_group_settled`（同组聚合后一次性唤醒）或 `manual`（仅发事件）。 |
+| `delegate_send` | 向已有委派发送后续追问或 `steer` 指令实现多轮交互（宿主重启后若保留了 `remoteSessionId` 则自动冷恢复续聊）。 |
+| `delegate_manage` | 列出/查看委派状态、读取落盘的完整长输出（`read_output`）、`abort` 中止当前轮但保留会话，或 `close`/`cancel` 结案并自动停用专属通知规则。 |
 
 ## 脚本 I/O 契约
 

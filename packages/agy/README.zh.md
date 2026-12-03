@@ -2,14 +2,14 @@
 
 [English](README.md) | 中文
 
-**面向 Google Antigravity（`agy` / Antigravity 2.0）的自主持久化唤醒与上下文注入插件。**
+**面向 Google Antigravity（`agy` / Antigravity 2.0）的自主持久化唤醒、上下文注入与跨 Harness 多轮子 Agent 委派插件。**
 
 完全基于 Antigravity 官方公开扩展机制——**Sidecar**、**MCP Server**、**Hooks** 与 **`agentapi`** 构建：外部平台与本地 CLI（`qq-cli`、`himalaya`、`lark-cli`、`fswatch`、`gh` 等）只能提供上下文，**在且仅在智能体自己预设的可复用、持久化规则脚本判定满足时，才触发 Followup 唤醒**。
 
 ## 在 Antigravity 中的协作架构
 
 - **Sidecar 守护进程**（`sidecars/wakeup-daemon/sidecar.json`）：在 **Antigravity App** 中由宿主自动拉起并维护生命周期，承载规则调度器、托管前台流源（`ndjson`/`line`）、原子 JSON 持久化状态（`$PLUGIN_DATA/state.json`）及本地 Unix Socket（`$PLUGIN_DATA/wakeup.sock`）。
-- **MCP Server + 内嵌守护回退**（`mcp_config.json`）：通过 stdio 向智能体暴露统一的 6 个 `wakeup_*` 工具，优先经本地 IPC 转发给外部 Sidecar。在 **`agy` CLI**（不自动托管插件 Sidecar）中，MCP Server 启动后检测到无外部 Sidecar 时会自动在进程内拉起常驻守护与 `wakeup.sock`，让定时巡检、托管流源与 Hooks 开箱即用。
+- **MCP Server + 内嵌守护回退**（`mcp_config.json`）：通过 stdio 向智能体暴露全部 9 个工具（6 个 `wakeup_*` + 3 个 `delegate_*`），优先经本地 IPC 转发给外部 Sidecar。在 **`agy` CLI**（不自动托管插件 Sidecar）中，MCP Server 启动后检测到无外部 Sidecar 时会自动在进程内拉起常驻守护与 `wakeup.sock`，让定时巡检、托管流源、跨 Harness 子 Agent 委派与 Hooks 开箱即用。
 - **Hooks**（`hooks.json`）：
   - `PreInvocation`：自动记录当前活跃会话 ID，并在下次模型推理前拉取守护进程中排队的非唤醒 `inject` 上下文，通过 `injectSteps` 注入。
   - `Stop`：在回合结束前触发 `turn_end` 规则评估，命中且非用户主动取消时直接返回 `{ "decision": "continue", "reason": "..." }` 实现同轮续跑。
@@ -19,7 +19,8 @@
 
 | 能力 | Antigravity App（启用 Sidecar） | `agy` CLI（MCP 内嵌守护） |
 | --- | --- | --- |
-| 全部 6 个 `wakeup_*` MCP 工具与 `wakeup_rule_test` | 支持 | 支持 |
+| 全部 9 个 MCP 工具（6 个 `wakeup_*` + 3 个 `delegate_*`）与 `wakeup_rule_test` | 支持 | 支持 |
+| 跨 Harness 多轮委派（`pi` / `dsh` / `agy` / `custom`） | 支持（含空闲态 `agentapi` 唤醒） | 支持（配合 `delegate_manage` 及 `Stop`/`PreInvocation` Hooks） |
 | 定时、Cron 与托管流源（`noop` / `stage` / `inject`） | 支持 | 支持（CLI 会话存活期间） |
 | 非唤醒上下文注入（`PreInvocation` Hook） | 支持 | 支持 |
 | 回合结束自主续跑（`turn_end` + `Stop` Hook） | 支持 | 支持 |
@@ -52,7 +53,7 @@ ln -s ~/.gemini/noema-harness-pkg/node_modules/@noegenesis/harness-agy ~/.gemini
 
 ## 智能体工具
 
-通过 MCP 暴露与 DSH、Pi 完全一致的 6 个工具：
+通过 MCP 暴露与 DSH、Pi 完全一致的 9 个工具：
 
 - `wakeup_script_manage`
 - `wakeup_source_manage`
@@ -60,6 +61,9 @@ ln -s ~/.gemini/noema-harness-pkg/node_modules/@noegenesis/harness-agy ~/.gemini
 - `wakeup_rule_list`
 - `wakeup_rule_control`
 - `wakeup_rule_test`
+- `delegate_spawn`：在 `pi`（`pi --mode rpc`）、`dsh`（`dsh --profile headless --patch`）、`agy`（`agy acp --stdio`）或 `custom`（`jsonl`/`oneshot`）上异步启动持久化多轮子 Agent
+- `delegate_send`：向已有委派发送多轮追问或 `steer` 指令（支持凭 `remoteSessionId` 自动冷恢复）
+- `delegate_manage`：列出/查看委派状态、读取落盘长输出（`read_output`）、`abort` 中止当前轮或 `close`/`cancel` 结案
 
 ## 可选环境变量
 
