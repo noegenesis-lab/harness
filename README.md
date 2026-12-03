@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Autonomous persistent wakeup and script-gated context injection across AI agent harnesses.**
+**Autonomous persistent wakeup, script-gated context injection, and cross-harness multi-turn subagent delegation across AI agent harnesses.**
 
 Instead of letting noisy chats, inboxes, or webhooks interrupt your agent on every event, Noegenesis Harness inverts control of attention: external platforms and local CLIs (`qq-cli`, `himalaya`, `lark-cli`, `fswatch`, `gh`, etc.) can only supply context, while **Followup and steering turns fire if and only if your agent's own reusable, persistent rule scripts decide to wake up**.
 
@@ -15,7 +15,7 @@ Instead of letting noisy chats, inboxes, or webhooks interrupt your agent on eve
 | [`@noegenesis/harness-dsh`](packages/dsh/README.md) | **DeepSeek Harness (DSH)** | Native DSH plugin bundle backed by `storageDomain`, `agent.inject()` / `followup()` / `steer()`, and unloaded session recovery. |
 | [`@noegenesis/harness-pi`](packages/pi/README.md) | **Pi Coding Agent** | Native Pi extension backed by `pi.sendMessage({ triggerTurn: false })`, `pi.sendUserMessage({ deliverAs })`, `agent_end`, and atomic local persistence. |
 | [`@noegenesis/harness-agy`](packages/agy/README.md) | **Google Antigravity (`agy`)** | Native Antigravity plugin combining a persistent Sidecar daemon, stdio MCP server, `PreInvocation`/`Stop` hooks, and `agentapi` followups. |
-| [`@noegenesis/harness-core`](packages/core/README.md) | **Host-agnostic Core** | Shared rule engine, script I/O contract, managed `ndjson`/`line` stream supervisor, lazy context materialization, and canonical tool definitions. |
+| [`@noegenesis/harness-core`](packages/core/README.md) | **Host-agnostic Core** | Shared rule engine, script I/O contract, managed `ndjson`/`line` stream supervisor, cross-harness `DelegationService` (`pi`/`agy`/`dsh`/`custom` stdio drivers), and canonical tool definitions. |
 
 ## Core Model
 
@@ -24,6 +24,10 @@ Instead of letting noisy chats, inboxes, or webhooks interrupt your agent on eve
 - **Universal external CLI support**:
   - **Pull / scheduled CLIs** (`himalaya`, `gh`, `git`) via `interval`, `cron`, `once`, dynamic `nextRunAfterMs`, and `turn_end` loops.
   - **Foreground streaming CLIs** (`qq-cli event watch --continuous`, `lark-cli event consume`, `fswatch`, `tail -f`) via managed `ndjson` / `line` stream sources with optional `batchWindowMs` coalescing and graceful `SIGINT` shutdown.
+- **Cross-harness multi-turn subagent delegation**:
+  - Any host (`dsh`, `pi`, `agy`) can delegate persistent, asynchronous multi-turn work to any other harness via `delegate_spawn`, `delegate_send`, and `delegate_manage`.
+  - Built-in bidirectional stdio drivers: **`pi`** (`pi --mode rpc`), **`agy`** (`agy acp --stdio`), **`dsh`** (`dsh --profile headless --patch <noema-dsh-rpc>`), and **`custom`** (`jsonl` or `oneshot` CLI templates).
+  - Strictly preserves attention inversion: child turn settlements, failures, and exits arrive as `ContextEvent`s (`source: "delegation:<id>"`), routed via built-in zero-subprocess `delegation_notify` rules (`on_turn`, `on_group_settled` fan-out aggregation) or custom `manual` rules—with automatic cold-resume across restarts via `remoteSessionId`.
 - **Maximum agent freedom**: No restrictive DSL and no mandatory throttling walls—cooldowns, hourly budgets, TTLs, and error-pause thresholds are strictly opt-in.
 
 See each package's README for installation and usage instructions:

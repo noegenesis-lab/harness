@@ -18,14 +18,14 @@
 
 ## Monorepo 包结构与依赖方向
 
-依赖严格单向流动：宿主适配包（`packages/dsh`、`packages/pi`，以及后续 `packages/agy`）→ 核心包（`packages/core`）；在 `packages/core` 内部同样遵循 `runtime/` & `tools/` → `services/` → `domain/`。
+依赖严格单向流动：宿主适配包（`packages/dsh`、`packages/pi`、`packages/agy`）→ 核心包（`packages/core`）；在 `packages/core` 内部同样遵循 `runtime/` & `tools/` → `services/` → `domain/`。
 
 | 包 | 职责 |
 | --- | --- |
-| `@noegenesis/harness-core`（`packages/core`） | 宿主无关核心：`domain/` 纯业务逻辑、`services/` 编排与流源托管、`tools/` 6 个规范工具定义、`runtime/` 通用子进程脚本/流执行器、本地文件系统与原子 `JsonFileWakeupRepository`。 |
-| `@noegenesis/harness-dsh`（`packages/dsh`） | DeepSeek Harness Bundle：薄 Cordis 适配、`ctx.storageDomain` 仓储、`agent.inject`/`followup`/`steer` + `sessionController` 派发与 DSH 插件展示元数据。 |
-| `@noegenesis/harness-pi`（`packages/pi`） | Pi Coding Agent Extension：薄 Pi 扩展入口、`pi.sendMessage({ triggerTurn: false })` / `pi.sendUserMessage({ deliverAs })` 派发、`agent_end` & `session_shutdown` 生命周期挂接与原子 JSON 文件持久化。 |
-| `@noegenesis/harness-agy`（`packages/agy`） | Google Antigravity Plugin：Sidecar 常驻守护（`sidecars/wakeup-daemon/sidecar.json`）+ 本地 Unix Socket IPC + 零依赖 Stdio MCP Server（`mcp_config.json`）+ `PreInvocation`/`Stop` Hooks（`hooks.json`）+ 官方 `agentapi` 派发器。 |
+| `@noegenesis/harness-core`（`packages/core`） | 宿主无关核心：`domain/` 纯业务逻辑与内置 `delegation_notify` 判定器、`services/` 唤醒编排（`WakeupService`）、流源托管与跨 Harness 委派编排（`DelegationService`）、`tools/` 6 个 `wakeup_*` + 3 个 `delegate_*` 规范工具定义、`runtime/` 通用子进程脚本/流执行器、四大内置 stdio 双向 Driver（`PiRpcDriver`、`AgyAcpDriver`、`DshRpcDriver` + 零依赖 `dsh-rpc-plugin`、`CustomCliDriver`）与原子 `JsonFileWakeupRepository`。 |
+| `@noegenesis/harness-dsh`（`packages/dsh`） | DeepSeek Harness Bundle：薄 Cordis 适配、`ctx.storageDomain` 仓储（含 `delegations` 表）、`agent.inject`/`followup`/`steer` + `sessionController` 派发、暴露全部 9 个工具与 DSH 插件展示元数据。 |
+| `@noegenesis/harness-pi`（`packages/pi`） | Pi Coding Agent Extension：薄 Pi 扩展入口、`pi.sendMessage({ triggerTurn: false })` / `pi.sendUserMessage({ deliverAs })` 派发、`agent_end` & `session_shutdown` 生命周期挂接、暴露全部 9 个工具与原子 JSON 文件持久化。 |
+| `@noegenesis/harness-agy`（`packages/agy`） | Google Antigravity Plugin：Sidecar 常驻守护（`sidecars/wakeup-daemon/sidecar.json`）+ 本地 Unix Socket IPC + 零依赖 Stdio MCP Server（`mcp_config.json`，含内嵌守护回退，暴露全部 9 个工具）+ `PreInvocation`/`Stop` Hooks（`hooks.json`）+ 官方 `agentapi` 派发器。 |
 
 ## 代码禁区
 
