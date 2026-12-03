@@ -7,6 +7,12 @@ export interface DelegationTurnResult {
   readonly error?: string
   readonly remoteSessionId?: string
   readonly usage?: Readonly<Record<string, unknown>>
+  /**
+   * True when the driver still has locally queued prompts that will settle in
+   * subsequent `onTurnSettled` callbacks (FIFO). False/omitted means the driver
+   * has drained all queued work and is now idle.
+   */
+  readonly hasQueuedTurns?: boolean
 }
 
 export interface DelegationSessionHandle {

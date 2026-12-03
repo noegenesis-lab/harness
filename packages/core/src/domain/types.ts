@@ -238,6 +238,7 @@ export interface DelegationGroupSummary {
 
 export interface DelegationEventPayload {
   readonly delegationId: string
+  readonly parentSessionId?: string
   readonly groupId?: string
   readonly harness: DelegationHarness
   readonly name?: string
