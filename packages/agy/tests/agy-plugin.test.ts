@@ -68,7 +68,10 @@ describe('@noegenesis/harness-agy Sidecar + MCP + Hooks integration', () => {
 
     const listResp = await mcp.handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
     const listResult = listResp?.result as { tools?: Array<{ name: string }> } | undefined
-    expect(listResult?.tools).toHaveLength(6)
+    expect(listResult?.tools).toHaveLength(9)
+    expect(listResult?.tools?.map((t) => t.name)).toEqual(
+      expect.arrayContaining(['delegate_spawn', 'delegate_send', 'delegate_manage']),
+    )
 
     // 2. Register script & event rule through MCP tools/call
     await mcp.handleMessage({

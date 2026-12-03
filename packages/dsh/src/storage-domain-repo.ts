@@ -1,4 +1,6 @@
 import {
+  type DelegationRecord,
+  delegationRecordValidator,
   type RuleRecord,
   ruleRecordValidator,
   type ScriptRecord,
@@ -19,6 +21,7 @@ export const WAKEUP_DOMAIN_SPEC: DshDomainSpec = {
     stream_sources: { valueSchema: streamSourceRecordValidator },
     rules: { valueSchema: ruleRecordValidator },
     staged_contexts: { valueSchema: stagedContextRecordValidator },
+    delegations: { valueSchema: delegationRecordValidator },
   },
 }
 
@@ -95,5 +98,23 @@ export class StorageDomainWakeupRepository implements WakeupRepository {
     for (const id of ids) {
       await table.delete(id)
     }
+  }
+
+  listDelegations(): DelegationRecord[] {
+    return [...this.domain.table<DelegationRecord>('delegations').entries()]
+      .map(([, v]) => v)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  }
+
+  getDelegation(id: string): DelegationRecord | undefined {
+    return this.domain.table<DelegationRecord>('delegations').get(id)
+  }
+
+  putDelegation(record: DelegationRecord): Promise<void> {
+    return this.domain.table<DelegationRecord>('delegations').put(record.id, record)
+  }
+
+  deleteDelegation(id: string): Promise<boolean> {
+    return this.domain.table<DelegationRecord>('delegations').delete(id)
   }
 }

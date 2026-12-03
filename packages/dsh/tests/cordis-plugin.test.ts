@@ -170,7 +170,10 @@ describe('adapters/cordis-plugin & DSH contract compliance', () => {
     const service = await handle.ready
 
     // Every registered tool must conform strictly to DSH JsonSchemaNode & output.render
-    expect(registeredTools.size).toBe(6)
+    expect(registeredTools.size).toBe(9)
+    expect(registeredTools.has('delegate_spawn')).toBe(true)
+    expect(registeredTools.has('delegate_send')).toBe(true)
+    expect(registeredTools.has('delegate_manage')).toBe(true)
     for (const def of registeredTools.values()) {
       assertDshJsonSchema(def.parameters, `${def.name}.parameters`)
       assertDshJsonSchema(def.output.schema, `${def.name}.output`)
@@ -352,8 +355,9 @@ describe('adapters/cordis-plugin & DSH contract compliance', () => {
 
     await dshApply(strictProxy, { defaultScriptsDir: join(workDir, 'scripts') })
 
-    expect(registeredTools.size).toBe(6)
+    expect(registeredTools.size).toBe(9)
     expect(provided.has('wakeup')).toBe(true)
+    expect(provided.has('delegation')).toBe(true)
     expect(injectedCallbacks).toHaveLength(1)
     expect(injectedCallbacks[0]?.deps).toEqual(['sessionController'])
 

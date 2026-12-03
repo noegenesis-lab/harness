@@ -1,6 +1,13 @@
 import { parseCronExpression } from './schedule.js'
 import type {
+  BuiltinTriggerId,
   ContextProviderBinding,
+  CustomCliProtocol,
+  DelegationHarness,
+  DelegationNotifyMode,
+  DelegationRecord,
+  DelegationStatus,
+  DelegationTurnRecord,
   RuleDriver,
   RuleEvaluationSummary,
   RuleLimits,
@@ -122,10 +129,21 @@ export function parseScriptSource(value: unknown, label = 'source'): ScriptSourc
   throw new Error(`${label}.kind must be 'path' or 'command'`)
 }
 
+const BUILTIN_TRIGGER_IDS = new Set<BuiltinTriggerId>(['delegation_notify'])
+
 export function parseScriptRef(value: unknown, label = 'ref'): ScriptRef {
   const obj = asRecord(value, label)
   if (obj.kind === 'id') {
     return { kind: 'id', id: asNonEmptyString(obj.id, `${label}.id`) }
+  }
+  if (obj.kind === 'builtin') {
+    if (
+      typeof obj.builtin !== 'string' ||
+      !BUILTIN_TRIGGER_IDS.has(obj.builtin as BuiltinTriggerId)
+    ) {
+      throw new Error(`${label}.builtin must be 'delegation_notify'`)
+    }
+    return { kind: 'builtin', builtin: obj.builtin as BuiltinTriggerId }
   }
   return parseScriptSource(obj, label)
 }
@@ -426,7 +444,142 @@ export function parseStagedContextRecord(value: unknown): StagedContextRecord {
   }
 }
 
+const DELEGATION_HARNESSES = new Set<DelegationHarness>(['pi', 'agy', 'dsh', 'custom'])
+const DELEGATION_STATUSES = new Set<DelegationStatus>([
+  'starting',
+  'running',
+  'idle',
+  'closed',
+  'cancelled',
+  'failed',
+])
+const DELEGATION_NOTIFY_MODES = new Set<DelegationNotifyMode>([
+  'on_turn',
+  'on_group_settled',
+  'manual',
+])
+const CUSTOM_CLI_PROTOCOLS = new Set<CustomCliProtocol>(['jsonl', 'oneshot'])
+
+function parseDelegationTurnRecord(value: unknown, label: string): DelegationTurnRecord {
+  const obj = asRecord(value, label)
+  const turnIndex = asOptionalPositiveNumber(obj.turnIndex, `${label}.turnIndex`)
+  if (turnIndex === undefined || !Number.isInteger(turnIndex)) {
+    throw new Error(`${label}.turnIndex must be a positive integer`)
+  }
+  const sentAt = asNonEmptyString(obj.sentAt, `${label}.sentAt`)
+  const promptPreview = asOptionalString(obj.promptPreview, `${label}.promptPreview`)
+  if (promptPreview === undefined) {
+    throw new Error(`${label}.promptPreview must be a string`)
+  }
+  const settledAt = asOptionalString(obj.settledAt, `${label}.settledAt`)
+  if (obj.ok !== undefined && typeof obj.ok !== 'boolean') {
+    throw new Error(`${label}.ok must be a boolean`)
+  }
+  if (obj.aborted !== undefined && typeof obj.aborted !== 'boolean') {
+    throw new Error(`${label}.aborted must be a boolean`)
+  }
+  const outputPreview = asOptionalString(obj.outputPreview, `${label}.outputPreview`)
+  const outputFilePath = asOptionalString(obj.outputFilePath, `${label}.outputFilePath`)
+  const error = asOptionalString(obj.error, `${label}.error`)
+
+  return {
+    turnIndex,
+    sentAt,
+    promptPreview,
+    ...(settledAt === undefined ? {} : { settledAt }),
+    ...(obj.ok === undefined ? {} : { ok: obj.ok }),
+    ...(obj.aborted === undefined ? {} : { aborted: obj.aborted }),
+    ...(outputPreview === undefined ? {} : { outputPreview }),
+    ...(outputFilePath === undefined ? {} : { outputFilePath }),
+    ...(error === undefined ? {} : { error }),
+  }
+}
+
+export function parseDelegationRecord(value: unknown): DelegationRecord {
+  const obj = asRecord(value, 'DelegationRecord')
+  const id = asNonEmptyString(obj.id, 'DelegationRecord.id')
+  const groupId = asOptionalString(obj.groupId, 'DelegationRecord.groupId')
+  const parentSessionId = asNonEmptyString(obj.parentSessionId, 'DelegationRecord.parentSessionId')
+  if (
+    typeof obj.harness !== 'string' ||
+    !DELEGATION_HARNESSES.has(obj.harness as DelegationHarness)
+  ) {
+    throw new Error("DelegationRecord.harness must be 'pi', 'agy', 'dsh', or 'custom'")
+  }
+  const name = asOptionalString(obj.name, 'DelegationRecord.name')
+  const cwd = asNonEmptyString(obj.cwd, 'DelegationRecord.cwd')
+  const model = asOptionalString(obj.model, 'DelegationRecord.model')
+  const extraArgs =
+    obj.extraArgs === undefined
+      ? undefined
+      : asStringArray(obj.extraArgs, 'DelegationRecord.extraArgs')
+  const customCommand =
+    obj.customCommand === undefined
+      ? undefined
+      : asStringArray(obj.customCommand, 'DelegationRecord.customCommand', 1)
+  if (
+    obj.customProtocol !== undefined &&
+    (typeof obj.customProtocol !== 'string' ||
+      !CUSTOM_CLI_PROTOCOLS.has(obj.customProtocol as CustomCliProtocol))
+  ) {
+    throw new Error("DelegationRecord.customProtocol must be 'jsonl' or 'oneshot'")
+  }
+  if (typeof obj.status !== 'string' || !DELEGATION_STATUSES.has(obj.status as DelegationStatus)) {
+    throw new Error(
+      "DelegationRecord.status must be 'starting', 'running', 'idle', 'closed', 'cancelled', or 'failed'",
+    )
+  }
+  const remoteSessionId = asOptionalString(obj.remoteSessionId, 'DelegationRecord.remoteSessionId')
+  const depth = asOptionalPositiveNumber(obj.depth, 'DelegationRecord.depth')
+  if (depth === undefined || !Number.isInteger(depth)) {
+    throw new Error('DelegationRecord.depth must be a positive integer')
+  }
+  if (
+    typeof obj.notifyMode !== 'string' ||
+    !DELEGATION_NOTIFY_MODES.has(obj.notifyMode as DelegationNotifyMode)
+  ) {
+    throw new Error(
+      "DelegationRecord.notifyMode must be 'on_turn', 'on_group_settled', or 'manual'",
+    )
+  }
+  const notifyRuleId = asOptionalString(obj.notifyRuleId, 'DelegationRecord.notifyRuleId')
+  if (!Array.isArray(obj.turns)) {
+    throw new Error('DelegationRecord.turns must be an array')
+  }
+  const turns = obj.turns.map((item, i) =>
+    parseDelegationTurnRecord(item, `DelegationRecord.turns[${i}]`),
+  )
+  const lastError = asOptionalString(obj.lastError, 'DelegationRecord.lastError')
+  const createdAt = asNonEmptyString(obj.createdAt, 'DelegationRecord.createdAt')
+  const updatedAt = asNonEmptyString(obj.updatedAt, 'DelegationRecord.updatedAt')
+
+  return {
+    id,
+    parentSessionId,
+    harness: obj.harness as DelegationHarness,
+    cwd,
+    status: obj.status as DelegationStatus,
+    depth,
+    notifyMode: obj.notifyMode as DelegationNotifyMode,
+    turns,
+    createdAt,
+    updatedAt,
+    ...(groupId === undefined ? {} : { groupId }),
+    ...(name === undefined ? {} : { name }),
+    ...(model === undefined ? {} : { model }),
+    ...(extraArgs === undefined ? {} : { extraArgs }),
+    ...(customCommand === undefined ? {} : { customCommand }),
+    ...(obj.customProtocol === undefined
+      ? {}
+      : { customProtocol: obj.customProtocol as CustomCliProtocol }),
+    ...(remoteSessionId === undefined ? {} : { remoteSessionId }),
+    ...(notifyRuleId === undefined ? {} : { notifyRuleId }),
+    ...(lastError === undefined ? {} : { lastError }),
+  }
+}
+
 export const scriptRecordValidator = makeValidator(parseScriptRecord)
 export const streamSourceRecordValidator = makeValidator(parseStreamSourceRecord)
 export const ruleRecordValidator = makeValidator(parseRuleRecord)
 export const stagedContextRecordValidator = makeValidator(parseStagedContextRecord)
+export const delegationRecordValidator = makeValidator(parseDelegationRecord)

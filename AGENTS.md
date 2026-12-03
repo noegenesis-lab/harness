@@ -8,8 +8,10 @@
 | --- | --- | --- |
 | 架构与技术栈 | [.agents/ARCHITECTURE.md](.agents/ARCHITECTURE.md) | 技术栈选型依据、模块边界、依赖方向与代码禁区 |
 | 自主唤醒与上下文注入规范 | [.agents/specs/autonomous-wakeup.md](.agents/specs/autonomous-wakeup.md) | 资产模型、脚本 I/O 契约、触发驱动、Agent 工具面与验收标准 |
-| 待定设计权衡 | [.agents/proposals/001-design-decisions.md](.agents/proposals/001-design-decisions.md) | 脚本作用域、推送通道、可选护栏与多 Session 路由方案权衡 |
+| 待定设计权衡（001） | [.agents/proposals/001-design-decisions.md](.agents/proposals/001-design-decisions.md) | 脚本作用域、推送通道、可选护栏与多 Session 路由方案权衡 |
+| 跨 Harness 委派提案（002） | [.agents/proposals/002-cross-harness-delegation.md](.agents/proposals/002-cross-harness-delegation.md) | 跨 Harness 多轮子 Agent 委派架构、stdio 双向 Driver 与工具面提案 |
 | DSH 宿主 API 核对记录 | [.agents/evidence/dsh-host-api.md](.agents/evidence/dsh-host-api.md) | 本机 DSH 安装包实测核对的 Agent、Schedule、Storage 与 Bundle 事实 |
+| 跨 Harness 运行时核对记录 | [.agents/evidence/cross-harness-runtime.md](.agents/evidence/cross-harness-runtime.md) | 本机 `pi --mode rpc`、`agy` 与 `dsh` headless/Cordis 协议实测记录 |
 | 待办事项 | [.agents/todos/](.agents/todos/) | 各专题当前未完成项、阻塞点与下一步 |
 
 ## 全仓硬规则

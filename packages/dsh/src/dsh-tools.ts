@@ -1,4 +1,8 @@
-import { createWakeupToolSpecs, type WakeupService } from '@noegenesis/harness-core'
+import {
+  createHarnessToolSpecs,
+  type DelegationService,
+  type WakeupService,
+} from '@noegenesis/harness-core'
 import type { DshContentBlock, DshJsonSchemaNode, DshToolsService } from './dsh-host-types.js'
 
 const OPEN_OBJECT_SCHEMA: DshJsonSchemaNode = {
@@ -11,10 +15,14 @@ function renderJson(_args: unknown, value: unknown): DshContentBlock[] {
 }
 
 /**
- * Registers the six canonical wakeup tools onto DSH `ctx.tools`.
+ * Registers the canonical wakeup (`wakeup_*`) and delegation (`delegate_*`) tools onto DSH `ctx.tools`.
  */
-export function registerWakeupTools(tools: DshToolsService, service: WakeupService): () => void {
-  const specs = createWakeupToolSpecs(service)
+export function registerWakeupTools(
+  tools: DshToolsService,
+  service: WakeupService,
+  delegationService?: DelegationService,
+): () => void {
+  const specs = createHarnessToolSpecs(service, delegationService)
   const disposers = specs.map((spec) =>
     tools.register({
       name: spec.name,

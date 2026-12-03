@@ -4,10 +4,14 @@ import {
   type CanonicalToolSpec,
   ChildProcessScriptRunner,
   ChildProcessStreamFactory,
-  createWakeupToolSpecs,
+  CustomCliDriver,
+  createHarnessToolSpecs,
+  type DelegationDriver,
+  DelegationService,
   JsonFileWakeupRepository,
   LocalFileSystemPort,
   type Logger,
+  PiRpcDriver,
   type WakeupPluginConfig,
   type WakeupRepository,
   WakeupService,
@@ -20,6 +24,8 @@ export interface PiWakeupExtensionOptions extends WakeupPluginConfig {
   readonly stateFilePath?: string
   /** Optional custom repository override (useful for testing). */
   readonly repository?: WakeupRepository
+  /** Optional custom delegation drivers override (defaults to PiRpcDriver + CustomCliDriver). */
+  readonly delegationDrivers?: readonly DelegationDriver[]
   /** Default session identifier used when Pi context omits sessionId. */
   readonly defaultSessionId?: string
   readonly logger?: Logger
@@ -52,6 +58,7 @@ export function mountPiExtension(
 ): PiExtensionHandle {
   let activeSessionId = options.defaultSessionId ?? 'pi-session'
   let serviceInstance: WakeupService | undefined
+  let delegationInstance: DelegationService | undefined
   let cachedToolSpecs: Map<string, CanonicalToolSpec> | undefined
 
   const syncSessionId = (ctx?: PiExtensionContext) => {
@@ -68,23 +75,36 @@ export function mountPiExtension(
       options.repository ??
       (await JsonFileWakeupRepository.open(options.stateFilePath ?? defaultPiStateFilePath()))
 
+    const fsPort = new LocalFileSystemPort(scriptsDir)
     const service = new WakeupService({
       repository,
       runner: new ChildProcessScriptRunner(),
       streamFactory: new ChildProcessStreamFactory(),
       dispatcher,
-      fs: new LocalFileSystemPort(scriptsDir),
+      fs: fsPort,
       config: options,
       ...(options.logger === undefined ? {} : { logger: options.logger }),
     })
+    const delegation = new DelegationService({
+      repository,
+      wakeupService: service,
+      fs: fsPort,
+      drivers: options.delegationDrivers ?? [new PiRpcDriver(), new CustomCliDriver()],
+      ...(options.logger === undefined ? {} : { logger: options.logger }),
+    })
     serviceInstance = service
-    cachedToolSpecs = new Map(createWakeupToolSpecs(service).map((s) => [s.name, s]))
+    delegationInstance = delegation
+    cachedToolSpecs = new Map(createHarnessToolSpecs(service, delegation).map((s) => [s.name, s]))
     await service.start()
+    await delegation.start()
     return service
   })()
 
   // Register tools synchronously at extension init; each execution awaits `ready`.
-  const placeholderSpecs = createWakeupToolSpecs(null as unknown as WakeupService)
+  const placeholderSpecs = createHarnessToolSpecs(
+    null as unknown as WakeupService,
+    null as unknown as DelegationService,
+  )
   for (const template of placeholderSpecs) {
     pi.registerTool({
       name: template.name,
@@ -128,6 +148,9 @@ export function mountPiExtension(
 
   pi.on('session_shutdown', async () => {
     const service = serviceInstance ?? (await ready.catch(() => undefined))
+    if (delegationInstance !== undefined) {
+      await delegationInstance.dispose()
+    }
     if (service !== undefined) {
       await service.dispose()
     }
