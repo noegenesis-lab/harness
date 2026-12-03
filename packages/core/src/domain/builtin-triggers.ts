@@ -69,6 +69,8 @@ function evaluateDelegationNotify(input: WakeupScriptInput): WakeupScriptDecisio
   const mode = input.params.mode === 'on_group_settled' ? 'on_group_settled' : 'on_turn'
   const expectedGroupId =
     typeof input.params.groupId === 'string' ? input.params.groupId : undefined
+  const expectedParentSessionId =
+    typeof input.params.parentSessionId === 'string' ? input.params.parentSessionId : undefined
   const expectedDelegationId =
     typeof input.params.delegationId === 'string' ? input.params.delegationId : undefined
 
@@ -83,8 +85,17 @@ function evaluateDelegationNotify(input: WakeupScriptInput): WakeupScriptDecisio
     if (expectedDelegationId !== undefined && event.payload.delegationId !== expectedDelegationId) {
       continue
     }
-    if (mode === 'on_group_settled' && expectedGroupId !== undefined) {
-      if (event.payload.groupId !== expectedGroupId) continue
+    if (mode === 'on_group_settled') {
+      if (expectedGroupId !== undefined && event.payload.groupId !== expectedGroupId) {
+        continue
+      }
+      if (
+        expectedParentSessionId !== undefined &&
+        event.payload.parentSessionId !== undefined &&
+        event.payload.parentSessionId !== expectedParentSessionId
+      ) {
+        continue
+      }
     }
     relevant.push({ event, payload: event.payload })
   }

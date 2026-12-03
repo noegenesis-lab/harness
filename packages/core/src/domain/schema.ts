@@ -94,6 +94,20 @@ function asStringArray(value: unknown, label: string, minLength = 0): string[] {
   return out
 }
 
+function asAnyStringArray(value: unknown, label: string, minLength = 0): string[] {
+  if (!Array.isArray(value) || value.length < minLength) {
+    throw new Error(`${label} must be an array of at least ${minLength} strings`)
+  }
+  const out: string[] = []
+  for (let i = 0; i < value.length; i++) {
+    if (typeof value[i] !== 'string') {
+      throw new Error(`${label}[${i}] must be a string`)
+    }
+    out.push(value[i] as string)
+  }
+  return out
+}
+
 function asStringRecord(value: unknown, label: string): Record<string, string> {
   const obj = asRecord(value, label)
   const out: Record<string, string> = {}
@@ -512,11 +526,14 @@ export function parseDelegationRecord(value: unknown): DelegationRecord {
   const extraArgs =
     obj.extraArgs === undefined
       ? undefined
-      : asStringArray(obj.extraArgs, 'DelegationRecord.extraArgs')
+      : asAnyStringArray(obj.extraArgs, 'DelegationRecord.extraArgs')
   const customCommand =
     obj.customCommand === undefined
       ? undefined
-      : asStringArray(obj.customCommand, 'DelegationRecord.customCommand', 1)
+      : asAnyStringArray(obj.customCommand, 'DelegationRecord.customCommand', 1)
+  if (customCommand !== undefined && customCommand[0]?.trim().length === 0) {
+    throw new Error('DelegationRecord.customCommand[0] must be a non-empty string')
+  }
   if (
     obj.customProtocol !== undefined &&
     (typeof obj.customProtocol !== 'string' ||

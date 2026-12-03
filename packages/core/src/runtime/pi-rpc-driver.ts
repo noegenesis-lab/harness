@@ -67,6 +67,31 @@ function writeJsonLine(
   child.stdin.write(`${JSON.stringify(payload)}\n`)
 }
 
+async function forceTerminateChild(
+  child: ChildProcessWithoutNullStreams,
+  exitPromise: Promise<unknown>,
+  graceMs = 1_500,
+): Promise<void> {
+  try {
+    child.kill('SIGTERM')
+  } catch {
+    // Process may already have exited.
+  }
+  const hardTimer = setTimeout(() => {
+    try {
+      child.kill('SIGKILL')
+    } catch {
+      // Ignore.
+    }
+  }, graceMs)
+  hardTimer.unref?.()
+  try {
+    await exitPromise.catch(() => {})
+  } finally {
+    clearTimeout(hardTimer)
+  }
+}
+
 /**
  * Built-in DelegationDriver for Pi Coding Agent (`pi --mode rpc`).
  * Speaks Pi's strict LF-framed JSONL RPC protocol (`prompt`, `steer`, `follow_up`,
@@ -99,6 +124,9 @@ export class PiRpcDriver implements DelegationDriver {
       env: { ...process.env, ...(request.env ?? {}) },
       stdio: ['pipe', 'pipe', 'pipe'],
     })
+    child.stdin.on('error', () => {
+      // Prevent unhandled EPIPE if the child exits mid-write.
+    })
 
     const ackTimeoutMs = this.options.ackTimeoutMs ?? DEFAULT_RPC_ACK_TIMEOUT_MS
     const closeGraceMs = this.options.closeGraceMs ?? DEFAULT_CLOSE_GRACE_MS
@@ -107,6 +135,7 @@ export class PiRpcDriver implements DelegationDriver {
     let stderrTail = ''
     let remoteSessionId: string | undefined = request.resumeSessionId
     let running = false
+    let settleEpoch = 0
     let closed = false
     let lastAssistantText = ''
     let lastAssistantError: string | undefined
@@ -210,6 +239,7 @@ export class PiRpcDriver implements DelegationDriver {
         }
         case 'agent_settled': {
           running = false
+          settleEpoch += 1
           const aborted = record.aborted === true
           const error = lastAssistantError ?? lastRetryError
           const text = lastAssistantText
@@ -268,8 +298,7 @@ export class PiRpcDriver implements DelegationDriver {
       }
     } catch (error: unknown) {
       closed = true
-      child.kill('SIGTERM')
-      await exitPromise.catch(() => {})
+      await forceTerminateChild(child, exitPromise)
       throw error
     }
 
@@ -291,17 +320,24 @@ export class PiRpcDriver implements DelegationDriver {
           return
         }
 
+        const epochBefore = settleEpoch
         const data = await sendRpc('prompt', { message })
         if (data?.disposition === 'handled') {
-          request.onTurnSettled({
-            ok: true,
-            text: lastAssistantText,
-            ...(remoteSessionId === undefined ? {} : { remoteSessionId }),
-          })
-          lastAssistantText = ''
+          if (settleEpoch === epochBefore) {
+            settleEpoch += 1
+            running = false
+            request.onTurnSettled({
+              ok: true,
+              text: lastAssistantText,
+              ...(remoteSessionId === undefined ? {} : { remoteSessionId }),
+            })
+            lastAssistantText = ''
+          }
           return
         }
-        running = true
+        if (settleEpoch === epochBefore) {
+          running = true
+        }
       },
 
       async abort(): Promise<void> {

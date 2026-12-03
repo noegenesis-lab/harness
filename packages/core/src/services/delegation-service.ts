@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import {
   type CustomCliProtocol,
@@ -116,8 +116,17 @@ function truncatePreview(text: string, maxChars: number): { preview: string; tru
   }
 }
 
+function computeGroupRuleId(parentSessionId: string, groupId: string): string {
+  const hash = createHash('sha256')
+    .update(`${parentSessionId}\0${groupId}`)
+    .digest('hex')
+    .slice(0, 8)
+  return `delegate-group-${sanitizeFragment(groupId)}-${hash}`
+}
+
 function computeGroupSummary(
   records: readonly DelegationRecord[],
+  parentSessionId: string,
   groupId: string,
 ): DelegationGroupSummary {
   let total = 0
@@ -128,7 +137,7 @@ function computeGroupSummary(
   let cancelled = 0
   let failed = 0
   for (const r of records) {
-    if (r.groupId !== groupId) continue
+    if (r.parentSessionId !== parentSessionId || r.groupId !== groupId) continue
     total += 1
     switch (r.status) {
       case 'starting':
@@ -317,7 +326,7 @@ export class DelegationService {
       notifyRuleId = ruleId
       createdDedicatedRule = true
     } else if (notifyMode === 'on_group_settled' && req.groupId !== undefined) {
-      const ruleId = `delegate-group-${sanitizeFragment(req.groupId)}`
+      const ruleId = computeGroupRuleId(req.parentSessionId, req.groupId)
       const existingRule = this.deps.wakeupService.getRule(ruleId)
       if (existingRule === undefined || existingRule.status === 'completed') {
         await this.deps.wakeupService.putRule({
@@ -327,7 +336,11 @@ export class DelegationService {
           target: { kind: 'session', sessionId: req.parentSessionId },
           trigger: {
             ref: { kind: 'builtin', builtin: 'delegation_notify' },
-            params: { mode: 'on_group_settled', groupId: req.groupId },
+            params: {
+              mode: 'on_group_settled',
+              groupId: req.groupId,
+              parentSessionId: req.parentSessionId,
+            },
           },
           drivers: [{ kind: 'event', source: 'delegation:*' }],
         })
@@ -365,21 +378,35 @@ export class DelegationService {
 
     try {
       const handle = await this.launchDriverHandle(driver, initialRecord, req.resumeSessionId)
-      this.handles.set(id, handle)
-
-      const currentAfterLaunch = this.deps.repository.getDelegation(id) ?? initialRecord
-      const remoteSessionId = handle.remoteSessionId ?? currentAfterLaunch.remoteSessionId
-      const runningRecord: DelegationRecord = {
-        ...currentAfterLaunch,
-        status: 'running',
-        updatedAt: new Date(this.clock.now()).toISOString(),
-        ...(remoteSessionId === undefined ? {} : { remoteSessionId }),
+      if (this.disposed) {
+        this.closingIds.add(id)
+        await handle.close().catch(() => {})
+        this.closingIds.delete(id)
+        throw new Error('DelegationService is disposed')
       }
-      await this.deps.repository.putDelegation(runningRecord)
 
-      await handle.send(req.prompt, 'prompt')
+      const latest = await this.withDelegationLock(id, async () => {
+        if (this.disposed) {
+          this.closingIds.add(id)
+          await handle.close().catch(() => {})
+          this.closingIds.delete(id)
+          throw new Error('DelegationService is disposed')
+        }
+        this.handles.set(id, handle)
 
-      const latest = this.deps.repository.getDelegation(id) ?? runningRecord
+        const currentAfterLaunch = this.deps.repository.getDelegation(id) ?? initialRecord
+        const remoteSessionId = handle.remoteSessionId ?? currentAfterLaunch.remoteSessionId
+        const runningRecord: DelegationRecord = {
+          ...currentAfterLaunch,
+          status: 'running',
+          updatedAt: new Date(this.clock.now()).toISOString(),
+          ...(remoteSessionId === undefined ? {} : { remoteSessionId }),
+        }
+        await this.deps.repository.putDelegation(runningRecord)
+        await handle.send(req.prompt, 'prompt')
+        return this.deps.repository.getDelegation(id) ?? runningRecord
+      })
+
       return {
         delegationId: id,
         status: latest.status,
@@ -396,21 +423,23 @@ export class DelegationService {
       }
     } catch (error: unknown) {
       const errMsg = error instanceof Error ? error.message : String(error)
-      const handle = this.handles.get(id)
-      this.handles.delete(id)
-      if (handle !== undefined) {
-        this.closingIds.add(id)
-        await handle.close().catch(() => {})
-        this.closingIds.delete(id)
-      }
-      const failIso = new Date(this.clock.now()).toISOString()
-      const current = this.deps.repository.getDelegation(id) ?? initialRecord
-      await this.deps.repository.putDelegation({
-        ...current,
-        status: 'failed',
-        turns: this.markLatestOpenTurnFailed(current.turns, failIso, errMsg),
-        lastError: errMsg,
-        updatedAt: failIso,
+      await this.withDelegationLock(id, async () => {
+        const handle = this.handles.get(id)
+        this.handles.delete(id)
+        if (handle !== undefined) {
+          this.closingIds.add(id)
+          await handle.close().catch(() => {})
+          this.closingIds.delete(id)
+        }
+        const failIso = new Date(this.clock.now()).toISOString()
+        const current = this.deps.repository.getDelegation(id) ?? initialRecord
+        await this.deps.repository.putDelegation({
+          ...current,
+          status: 'failed',
+          turns: this.markLatestOpenTurnFailed(current.turns, failIso, errMsg),
+          lastError: errMsg,
+          updatedAt: failIso,
+        })
       })
       if (createdDedicatedRule && notifyRuleId !== undefined) {
         await this.deps.wakeupService.completeRule(notifyRuleId).catch(() => {})
@@ -455,6 +484,12 @@ export class DelegationService {
           )
         }
         handle = await this.launchDriverHandle(driver, record, record.remoteSessionId)
+        if (this.disposed) {
+          this.closingIds.add(record.id)
+          await handle.close().catch(() => {})
+          this.closingIds.delete(record.id)
+          throw new Error('DelegationService is disposed')
+        }
         this.handles.set(record.id, handle)
         resumed = true
       }
@@ -557,7 +592,9 @@ export class DelegationService {
         } else if (updated.notifyMode === 'on_group_settled' && updated.groupId !== undefined) {
           const allGroupDone = this.deps.repository
             .listDelegations()
-            .filter((r) => r.groupId === updated.groupId)
+            .filter(
+              (r) => r.parentSessionId === updated.parentSessionId && r.groupId === updated.groupId,
+            )
             .every((r) => r.status === 'closed' || r.status === 'cancelled')
           if (allGroupDone) {
             await this.deps.wakeupService.completeRule(updated.notifyRuleId).catch(() => {})
@@ -667,8 +704,17 @@ export class DelegationService {
       const maxPreview = this.config.maxPreviewChars ?? DEFAULT_DELEGATION_PREVIEW_CHARS
       const { preview, truncated } = truncatePreview(result.text, maxPreview)
 
-      const lastTurn = current.turns[current.turns.length - 1]
-      const targetTurnIndex = lastTurn?.turnIndex ?? 1
+      const fifoQueued = result.hasQueuedTurns === true
+      const openIndexes: number[] = []
+      for (let i = 0; i < current.turns.length; i++) {
+        if (current.turns[i]?.settledAt === undefined) {
+          openIndexes.push(i)
+        }
+      }
+      const targetIdx = fifoQueued
+        ? (openIndexes[0] ?? current.turns.length - 1)
+        : (openIndexes[openIndexes.length - 1] ?? current.turns.length - 1)
+      const targetTurnIndex = targetIdx >= 0 ? (current.turns[targetIdx]?.turnIndex ?? 1) : 1
 
       let outputFilePath: string | undefined
       if (truncated) {
@@ -685,7 +731,7 @@ export class DelegationService {
         }
       }
 
-      const updatedTurns = this.settleLatestTurn(current.turns, nowIso, {
+      const updatedTurns = this.settleTurns(current.turns, nowIso, fifoQueued, {
         ok: result.ok,
         ...(result.aborted === undefined ? {} : { aborted: result.aborted }),
         outputPreview: preview,
@@ -693,11 +739,15 @@ export class DelegationService {
         ...(result.error === undefined ? {} : { error: result.error }),
       })
 
+      const hasRemainingOpenTurn =
+        fifoQueued && updatedTurns.some((turn) => turn.settledAt === undefined)
+      const nextStatus: DelegationStatus = hasRemainingOpenTurn ? 'running' : 'idle'
+
       const remoteSessionId = result.remoteSessionId ?? current.remoteSessionId
       const { lastError: _prevErr, ...rest } = current
       const updated: DelegationRecord = {
         ...rest,
-        status: 'idle',
+        status: nextStatus,
         turns: updatedTurns,
         updatedAt: nowIso,
         ...(remoteSessionId === undefined ? {} : { remoteSessionId }),
@@ -777,10 +827,15 @@ export class DelegationService {
     const groupSummary =
       record.groupId === undefined
         ? undefined
-        : computeGroupSummary(this.deps.repository.listDelegations(), record.groupId)
+        : computeGroupSummary(
+            this.deps.repository.listDelegations(),
+            record.parentSessionId,
+            record.groupId,
+          )
 
     const payload: DelegationEventPayload = {
       delegationId: record.id,
+      parentSessionId: record.parentSessionId,
       harness: record.harness,
       status: record.status,
       ...(record.groupId === undefined ? {} : { groupId: record.groupId }),
@@ -801,9 +856,10 @@ export class DelegationService {
     })
   }
 
-  private settleLatestTurn(
+  private settleTurns(
     turns: readonly DelegationTurnRecord[],
     settledAt: string,
+    fifoQueued: boolean,
     outcome: {
       readonly ok: boolean
       readonly aborted?: boolean
@@ -829,19 +885,62 @@ export class DelegationService {
         },
       ]
     }
-    const lastIdx = turns.length - 1
-    const last = turns[lastIdx]
-    if (last === undefined) return [...turns]
-    const nextLast: DelegationTurnRecord = {
-      ...last,
-      settledAt,
-      ok: outcome.ok,
-      outputPreview: outcome.outputPreview,
-      ...(outcome.aborted === undefined ? {} : { aborted: outcome.aborted }),
-      ...(outcome.outputFilePath === undefined ? {} : { outputFilePath: outcome.outputFilePath }),
-      ...(outcome.error === undefined ? {} : { error: outcome.error }),
+
+    const openIndexes: number[] = []
+    for (let i = 0; i < turns.length; i++) {
+      if (turns[i]?.settledAt === undefined) {
+        openIndexes.push(i)
+      }
     }
-    return [...turns.slice(0, lastIdx), nextLast]
+
+    const next = [...turns]
+    if (fifoQueued && openIndexes.length > 0) {
+      const targetIdx = openIndexes[0] as number
+      const target = next[targetIdx]
+      if (target !== undefined) {
+        next[targetIdx] = {
+          ...target,
+          settledAt,
+          ok: outcome.ok,
+          outputPreview: outcome.outputPreview,
+          ...(outcome.aborted === undefined ? {} : { aborted: outcome.aborted }),
+          ...(outcome.outputFilePath === undefined
+            ? {}
+            : { outputFilePath: outcome.outputFilePath }),
+          ...(outcome.error === undefined ? {} : { error: outcome.error }),
+        }
+      }
+      return next
+    }
+
+    // Whole-drain settlement (Pi / DSH / final queued turn): coalesce any earlier open turns
+    // and attach the authoritative output to the latest open turn (or final turn).
+    const finalIdx = openIndexes[openIndexes.length - 1] ?? next.length - 1
+    for (const idx of openIndexes) {
+      if (idx === finalIdx) continue
+      const earlier = next[idx]
+      if (earlier !== undefined) {
+        next[idx] = {
+          ...earlier,
+          settledAt,
+          ok: outcome.ok,
+          outputPreview: '(coalesced into subsequent settled turn)',
+        }
+      }
+    }
+    const last = next[finalIdx]
+    if (last !== undefined) {
+      next[finalIdx] = {
+        ...last,
+        settledAt,
+        ok: outcome.ok,
+        outputPreview: outcome.outputPreview,
+        ...(outcome.aborted === undefined ? {} : { aborted: outcome.aborted }),
+        ...(outcome.outputFilePath === undefined ? {} : { outputFilePath: outcome.outputFilePath }),
+        ...(outcome.error === undefined ? {} : { error: outcome.error }),
+      }
+    }
+    return next
   }
 
   private markLatestOpenTurnFailed(

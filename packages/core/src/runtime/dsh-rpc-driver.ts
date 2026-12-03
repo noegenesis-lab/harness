@@ -1,7 +1,7 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { writeFile } from 'node:fs/promises'
+import { rename, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -70,8 +70,40 @@ async function ensureOverlayPatchFile(pluginUrl: string): Promise<string> {
     `      name: ${JSON.stringify(pluginUrl)}`,
     '',
   ].join('\n')
-  await writeFile(patchPath, yaml, 'utf8')
+  const tmpPath = `${patchPath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
+  try {
+    await writeFile(tmpPath, yaml, 'utf8')
+    await rename(tmpPath, patchPath)
+  } catch (error: unknown) {
+    await unlink(tmpPath).catch(() => {})
+    throw error
+  }
   return patchPath
+}
+
+async function forceTerminateChild(
+  child: ChildProcessWithoutNullStreams,
+  exitPromise: Promise<unknown>,
+  graceMs = 1_500,
+): Promise<void> {
+  try {
+    child.kill('SIGTERM')
+  } catch {
+    // Process may already have exited.
+  }
+  const hardTimer = setTimeout(() => {
+    try {
+      child.kill('SIGKILL')
+    } catch {
+      // Ignore.
+    }
+  }, graceMs)
+  hardTimer.unref?.()
+  try {
+    await exitPromise.catch(() => {})
+  } finally {
+    clearTimeout(hardTimer)
+  }
 }
 
 function writeJsonLine(
@@ -127,6 +159,9 @@ export class DshRpcDriver implements DelegationDriver {
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     })
+    child.stdin.on('error', () => {
+      // Prevent unhandled EPIPE if the child exits mid-write.
+    })
 
     const ackTimeoutMs = this.options.ackTimeoutMs ?? DEFAULT_RPC_ACK_TIMEOUT_MS
     const closeGraceMs = this.options.closeGraceMs ?? DEFAULT_CLOSE_GRACE_MS
@@ -135,6 +170,7 @@ export class DshRpcDriver implements DelegationDriver {
     let stderrTail = ''
     let remoteSessionId: string | undefined = request.resumeSessionId
     let running = false
+    let settleEpoch = 0
     let closed = false
     const pendingRequests = new Map<string, PendingRpcRequest>()
 
@@ -162,14 +198,15 @@ export class DshRpcDriver implements DelegationDriver {
     const sendRpc = (
       type: string,
       fields: Record<string, unknown> = {},
+      timeoutMs = ackTimeoutMs,
     ): Promise<Record<string, unknown> | undefined> => {
       reqSeq += 1
       const id = `noema-dsh-${reqSeq}`
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           pendingRequests.delete(id)
-          reject(new Error(`DSH RPC command "${type}" timed out after ${ackTimeoutMs}ms`))
-        }, ackTimeoutMs)
+          reject(new Error(`DSH RPC command "${type}" timed out after ${timeoutMs}ms`))
+        }, timeoutMs)
         timer.unref?.()
 
         pendingRequests.set(id, { command: type, resolve, reject, timer })
@@ -236,6 +273,7 @@ export class DshRpcDriver implements DelegationDriver {
 
       if (record.type === 'turn_settled') {
         running = false
+        settleEpoch += 1
         const sid = typeof record.sessionId === 'string' ? record.sessionId : undefined
         if (sid !== undefined && sid.length > 0) {
           remoteSessionId = sid
@@ -300,8 +338,7 @@ export class DshRpcDriver implements DelegationDriver {
     } catch (error: unknown) {
       clearTimeout(readyTimer)
       closed = true
-      child.kill('SIGTERM')
-      await exitPromise.catch(() => {})
+      await forceTerminateChild(child, exitPromise)
       throw error
     }
 
@@ -313,8 +350,11 @@ export class DshRpcDriver implements DelegationDriver {
       async send(message: string, mode: DelegationSendMode = 'prompt'): Promise<void> {
         if (closed) throw new Error('DSH RPC session is closed')
         const rpcType = mode === 'steer' ? 'steer' : running ? 'followup' : 'prompt'
+        const epochBefore = settleEpoch
         await sendRpc(rpcType, { message })
-        running = true
+        if (settleEpoch === epochBefore) {
+          running = true
+        }
       },
 
       async abort(): Promise<void> {
@@ -326,7 +366,7 @@ export class DshRpcDriver implements DelegationDriver {
         if (closed) return
         closed = true
         try {
-          await sendRpc('close')
+          await sendRpc('close', {}, 2_000)
         } catch {
           // Process may have exited immediately on close.
         }

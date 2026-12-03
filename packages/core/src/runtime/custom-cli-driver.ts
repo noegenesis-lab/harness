@@ -81,6 +81,9 @@ export class CustomCliDriver implements DelegationDriver {
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     })
+    child.stdin.on('error', () => {
+      // Prevent unhandled EPIPE if the child exits mid-write.
+    })
 
     let remoteSessionId = request.resumeSessionId
     let stderrTail = ''
@@ -207,6 +210,7 @@ export class CustomCliDriver implements DelegationDriver {
   ): DelegationSessionHandle {
     let remoteSessionId = request.resumeSessionId
     let activeChild: ChildProcessWithoutNullStreams | undefined
+    let activeExitPromise: Promise<void> | undefined
     let abortedActive = false
     let closed = false
 
@@ -244,6 +248,9 @@ export class CustomCliDriver implements DelegationDriver {
           },
           stdio: ['pipe', 'pipe', 'pipe'],
         })
+        child.stdin.on('error', () => {
+          // Prevent unhandled EPIPE if command fails to start or exits before consuming stdin.
+        })
         activeChild = child
 
         if (!rendered.usedPromptPlaceholder) {
@@ -259,6 +266,12 @@ export class CustomCliDriver implements DelegationDriver {
           stderrTail = appendTail(stderrTail, chunk)
         })
 
+        let resolveExit: (() => void) | undefined
+        const exitPromise = new Promise<void>((resolve) => {
+          resolveExit = resolve
+        })
+        activeExitPromise = exitPromise
+
         let settled = false
         const finishTurn = (code: number | null, signal: string | null) => {
           if (settled) return
@@ -266,6 +279,10 @@ export class CustomCliDriver implements DelegationDriver {
           if (activeChild === child) {
             activeChild = undefined
           }
+          if (activeExitPromise === exitPromise) {
+            activeExitPromise = undefined
+          }
+          resolveExit?.()
           if (closed) return
 
           const rawStdout = Buffer.concat(outChunks).toString('utf8').trim()
@@ -317,15 +334,41 @@ export class CustomCliDriver implements DelegationDriver {
       async abort(): Promise<void> {
         if (activeChild !== undefined) {
           abortedActive = true
-          activeChild.kill('SIGTERM')
+          try {
+            activeChild.kill('SIGTERM')
+          } catch {
+            // Ignore already exited child.
+          }
         }
       },
 
       async close(): Promise<void> {
         closed = true
-        if (activeChild !== undefined) {
-          activeChild.kill('SIGTERM')
-          activeChild = undefined
+        const child = activeChild
+        const exitPromise = activeExitPromise
+        activeChild = undefined
+        activeExitPromise = undefined
+        if (child !== undefined) {
+          try {
+            child.kill('SIGTERM')
+          } catch {
+            // Ignore already exited child.
+          }
+          if (exitPromise !== undefined) {
+            const hardTimer = setTimeout(() => {
+              try {
+                child.kill('SIGKILL')
+              } catch {
+                // Ignore.
+              }
+            }, DEFAULT_CLOSE_GRACE_MS)
+            hardTimer.unref?.()
+            try {
+              await exitPromise
+            } finally {
+              clearTimeout(hardTimer)
+            }
+          }
         }
       },
     }

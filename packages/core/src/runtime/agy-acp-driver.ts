@@ -110,6 +110,31 @@ function selectPermissionOutcome(
   return { outcome: 'cancelled' }
 }
 
+async function forceTerminateChild(
+  child: ChildProcessWithoutNullStreams,
+  exitPromise: Promise<unknown>,
+  graceMs = 1_500,
+): Promise<void> {
+  try {
+    child.kill('SIGTERM')
+  } catch {
+    // Process may already have exited.
+  }
+  const hardTimer = setTimeout(() => {
+    try {
+      child.kill('SIGKILL')
+    } catch {
+      // Ignore.
+    }
+  }, graceMs)
+  hardTimer.unref?.()
+  try {
+    await exitPromise.catch(() => {})
+  } finally {
+    clearTimeout(hardTimer)
+  }
+}
+
 /**
  * Built-in DelegationDriver for Google Antigravity CLI over standard ACP JSON-RPC 2.0
  * (`agy acp --stdio`). Supports multi-turn `session/prompt`, `session/resume` / `session/load`,
@@ -135,6 +160,9 @@ export class AgyAcpDriver implements DelegationDriver {
       cwd: request.cwd,
       env: { ...process.env, ...(request.env ?? {}) },
       stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    child.stdin.on('error', () => {
+      // Prevent unhandled EPIPE if the child exits mid-write.
     })
 
     const handshakeTimeoutMs = this.options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS
@@ -272,6 +300,7 @@ export class AgyAcpDriver implements DelegationDriver {
           const finished = activePrompt
           activePrompt = undefined
           const text = finished.textParts.join('')
+          const hasQueuedTurns = !closed && queuedPrompts.length > 0
 
           if (typeof msg.error === 'object' && msg.error !== null) {
             const errObj = msg.error as { message?: unknown }
@@ -281,6 +310,7 @@ export class AgyAcpDriver implements DelegationDriver {
               ok: false,
               text,
               error: errMsg,
+              hasQueuedTurns,
               ...(remoteSessionId === undefined ? {} : { remoteSessionId }),
             })
           } else {
@@ -297,6 +327,7 @@ export class AgyAcpDriver implements DelegationDriver {
               ok,
               text: fallbackText,
               aborted,
+              hasQueuedTurns,
               ...(!ok && !aborted ? { error: `ACP stopReason="${stopReason}"` } : {}),
               ...(remoteSessionId === undefined ? {} : { remoteSessionId }),
             })
@@ -440,8 +471,7 @@ export class AgyAcpDriver implements DelegationDriver {
       }
     } catch (error: unknown) {
       closed = true
-      child.kill('SIGTERM')
-      await exitPromise.catch(() => {})
+      await forceTerminateChild(child, exitPromise)
       throw error
     }
 
