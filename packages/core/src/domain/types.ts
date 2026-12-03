@@ -29,6 +29,8 @@ export interface ScriptRecord {
   readonly updatedAt: string
 }
 
+export type BuiltinTriggerId = 'delegation_notify'
+
 export type ScriptRef =
   | { readonly kind: 'id'; readonly id: string }
   | {
@@ -41,6 +43,10 @@ export type ScriptRef =
       readonly kind: 'command'
       readonly command: readonly string[]
       readonly cwd?: string
+    }
+  | {
+      readonly kind: 'builtin'
+      readonly builtin: BuiltinTriggerId
     }
 
 export type StreamParseMode = 'ndjson' | 'line'
@@ -198,6 +204,75 @@ export interface StagedContextRecord {
   readonly createdAt: string
 }
 
+export type DelegationHarness = 'pi' | 'agy' | 'dsh' | 'custom'
+
+export type DelegationStatus = 'starting' | 'running' | 'idle' | 'closed' | 'cancelled' | 'failed'
+
+export type DelegationNotifyMode = 'on_turn' | 'on_group_settled' | 'manual'
+
+export type DelegationSendMode = 'prompt' | 'steer' | 'followup'
+
+export type CustomCliProtocol = 'jsonl' | 'oneshot'
+
+export interface DelegationTurnRecord {
+  readonly turnIndex: number
+  readonly sentAt: string
+  readonly promptPreview: string
+  readonly settledAt?: string
+  readonly ok?: boolean
+  readonly aborted?: boolean
+  readonly outputPreview?: string
+  readonly outputFilePath?: string
+  readonly error?: string
+}
+
+export interface DelegationGroupSummary {
+  readonly total: number
+  readonly starting: number
+  readonly running: number
+  readonly idle: number
+  readonly closed: number
+  readonly cancelled: number
+  readonly failed: number
+}
+
+export interface DelegationEventPayload {
+  readonly delegationId: string
+  readonly groupId?: string
+  readonly harness: DelegationHarness
+  readonly name?: string
+  readonly status: DelegationStatus
+  readonly turnIndex?: number
+  readonly ok?: boolean
+  readonly aborted?: boolean
+  readonly outputPreview?: string
+  readonly outputFilePath?: string
+  readonly error?: string
+  readonly groupSummary?: DelegationGroupSummary
+}
+
+export interface DelegationRecord {
+  readonly id: string
+  readonly groupId?: string
+  readonly parentSessionId: string
+  readonly harness: DelegationHarness
+  readonly name?: string
+  readonly cwd: string
+  readonly model?: string
+  readonly extraArgs?: readonly string[]
+  readonly customCommand?: readonly string[]
+  readonly customProtocol?: CustomCliProtocol
+  readonly status: DelegationStatus
+  readonly remoteSessionId?: string
+  readonly depth: number
+  readonly notifyMode: DelegationNotifyMode
+  readonly notifyRuleId?: string
+  readonly turns: readonly DelegationTurnRecord[]
+  readonly lastError?: string
+  readonly createdAt: string
+  readonly updatedAt: string
+}
+
 export interface WakeupPluginConfig {
   readonly paused?: boolean
   readonly defaultTimeoutMs?: number
@@ -207,3 +282,4 @@ export interface WakeupPluginConfig {
 
 export const DEFAULT_TIMEOUT_MS = 30_000
 export const DEFAULT_MAX_STDOUT_BYTES = 1_048_576
+export const DEFAULT_DELEGATION_PREVIEW_CHARS = 4_096

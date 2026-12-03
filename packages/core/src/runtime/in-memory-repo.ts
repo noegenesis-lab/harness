@@ -1,4 +1,5 @@
 import type {
+  DelegationRecord,
   RuleRecord,
   ScriptRecord,
   StagedContextRecord,
@@ -12,6 +13,7 @@ export class InMemoryWakeupRepository implements WakeupRepository {
   private readonly streams = new Map<string, StreamSourceRecord>()
   private readonly rules = new Map<string, RuleRecord>()
   private readonly staged = new Map<string, StagedContextRecord>()
+  private readonly delegations = new Map<string, DelegationRecord>()
 
   listScripts(): ScriptRecord[] {
     return [...this.scripts.values()]
@@ -76,5 +78,21 @@ export class InMemoryWakeupRepository implements WakeupRepository {
     for (const id of ids) {
       this.staged.delete(id)
     }
+  }
+
+  listDelegations(): DelegationRecord[] {
+    return [...this.delegations.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  }
+
+  getDelegation(id: string): DelegationRecord | undefined {
+    return this.delegations.get(id)
+  }
+
+  async putDelegation(record: DelegationRecord): Promise<void> {
+    this.delegations.set(record.id, record)
+  }
+
+  async deleteDelegation(id: string): Promise<boolean> {
+    return this.delegations.delete(id)
   }
 }

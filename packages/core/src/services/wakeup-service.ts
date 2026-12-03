@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, join, resolve } from 'node:path'
+import { evaluateBuiltinTrigger } from '../domain/builtin-triggers.js'
 import { composeWakeupMessage } from '../domain/context-composer.js'
 import { parseContextProviderOutput, parseScriptDecision } from '../domain/decision.js'
 import {
@@ -467,6 +468,23 @@ export class WakeupService {
     return this.toRuleView(updated)
   }
 
+  async completeRule(id: string): Promise<RuleView | undefined> {
+    const existing = this.deps.repository.getRule(id)
+    if (existing === undefined) return undefined
+    const { nextRunAt: _drop, ...rest } = existing
+    const updated: RuleRecord = {
+      ...rest,
+      status: 'completed',
+      updatedAt: new Date(this.clock.now()).toISOString(),
+    }
+    await this.deps.repository.putRule(updated)
+    this.clearPendingBatch(id)
+    this.awaitingTurnEndByRule.delete(id)
+    this.deferredAfterTurnEnd.delete(id)
+    this.armScheduler()
+    return this.toRuleView(updated)
+  }
+
   async deleteRule(id: string): Promise<boolean> {
     this.clearPendingBatch(id)
     this.awaitingTurnEndByRule.delete(id)
@@ -492,7 +510,6 @@ export class WakeupService {
     }
     const nowMs = this.clock.now()
     const nowIso = new Date(nowMs).toISOString()
-    const source = this.resolveScriptRef(rule.trigger.ref)
     const staged = this.deps.repository.listStagedContexts(scopeKeyForRule(rule))
     const incomingEvents: ContextEvent[] | undefined = options.incomingEvents?.map((ev) => ({
       source: ev.source,
@@ -514,33 +531,22 @@ export class WakeupService {
       ...(incomingEvents === undefined ? {} : { incomingEvents }),
     }
 
-    const exec = await this.runScript(source, input, rule.limits?.timeoutMs, options.signal)
-    if (exec.timedOut) {
+    const triggerResult = await this.evaluateTrigger(rule, input, options.signal)
+    if (!triggerResult.ok) {
       return {
         ok: false,
         ruleId: rule.id,
         contextBlocks: [],
         contextErrors: [],
-        error: `Script timed out after ${rule.limits?.timeoutMs ?? this.config.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS}ms`,
-        ...(exec.stderr.trim() ? { stderrPreview: exec.stderr.trim() } : {}),
-        durationMs: exec.durationMs,
+        error: triggerResult.error,
+        ...(triggerResult.stderrPreview === undefined
+          ? {}
+          : { stderrPreview: triggerResult.stderrPreview }),
+        durationMs: triggerResult.durationMs,
       }
     }
 
-    const parsed = parseScriptDecision(exec.stdout, exec.exitCode, exec.stderr)
-    if (!parsed.ok) {
-      return {
-        ok: false,
-        ruleId: rule.id,
-        contextBlocks: [],
-        contextErrors: [],
-        error: parsed.error,
-        ...(parsed.stderrPreview === undefined ? {} : { stderrPreview: parsed.stderrPreview }),
-        durationMs: exec.durationMs,
-      }
-    }
-
-    const decision = parsed.decision
+    const decision = triggerResult.decision
     const materialized =
       decision.action === 'noop'
         ? { blocks: [] as ContextBlock[], errors: [] as string[] }
@@ -568,8 +574,10 @@ export class WakeupService {
       contextBlocks: materialized.blocks,
       contextErrors: materialized.errors,
       ...(composedPreview === undefined ? {} : { composedPreview }),
-      ...(parsed.stderrPreview === undefined ? {} : { stderrPreview: parsed.stderrPreview }),
-      durationMs: exec.durationMs,
+      ...(triggerResult.stderrPreview === undefined
+        ? {}
+        : { stderrPreview: triggerResult.stderrPreview }),
+      durationMs: triggerResult.durationMs,
     }
   }
 
@@ -743,20 +751,6 @@ export class WakeupService {
       return undefined
     }
 
-    let source: ScriptSource
-    try {
-      source = this.resolveScriptRef(rule.trigger.ref)
-    } catch (error: unknown) {
-      return this.recordEvaluationFailure(
-        rule,
-        triggerKind,
-        nowMs,
-        error instanceof Error ? error.message : String(error),
-        undefined,
-        0,
-      )
-    }
-
     const scopeKey = scopeKeyForRule(rule)
     const staged = this.deps.repository.listStagedContexts(scopeKey)
     const input: WakeupScriptInput = {
@@ -771,32 +765,19 @@ export class WakeupService {
       ...(incomingEvents === undefined ? {} : { incomingEvents }),
     }
 
-    const exec = await this.runScript(source, input, rule.limits?.timeoutMs)
-    if (exec.timedOut) {
-      const timeoutMs = rule.limits?.timeoutMs ?? this.config.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS
+    const triggerResult = await this.evaluateTrigger(rule, input)
+    if (!triggerResult.ok) {
       return this.recordEvaluationFailure(
         rule,
         triggerKind,
         nowMs,
-        `Script timed out after ${timeoutMs}ms`,
-        exec.stderr.trim() || undefined,
-        exec.durationMs,
+        triggerResult.error,
+        triggerResult.stderrPreview,
+        triggerResult.durationMs,
       )
     }
 
-    const parsed = parseScriptDecision(exec.stdout, exec.exitCode, exec.stderr)
-    if (!parsed.ok) {
-      return this.recordEvaluationFailure(
-        rule,
-        triggerKind,
-        nowMs,
-        parsed.error,
-        parsed.stderrPreview,
-        exec.durationMs,
-      )
-    }
-
-    const decision = parsed.decision
+    const decision = triggerResult.decision
     let wokeUp = false
     let suppressedReason: string | undefined
     let wakeupTimestamps = pruneWakeupTimestamps(
@@ -840,8 +821,8 @@ export class WakeupService {
             triggerKind,
             nowMs,
             `Dispatch inject failed: ${error instanceof Error ? error.message : String(error)}`,
-            parsed.stderrPreview,
-            exec.durationMs,
+            triggerResult.stderrPreview,
+            triggerResult.durationMs,
           )
         }
         if (!delivered.delivered) {
@@ -889,8 +870,8 @@ export class WakeupService {
             triggerKind,
             nowMs,
             `Dispatch ${decision.action} failed: ${error instanceof Error ? error.message : String(error)}`,
-            parsed.stderrPreview,
-            exec.durationMs,
+            triggerResult.stderrPreview,
+            triggerResult.durationMs,
           )
         }
         wokeUp = true
@@ -910,9 +891,11 @@ export class WakeupService {
       ok: true,
       action: decision.action,
       wokeUp,
-      durationMs: exec.durationMs,
+      durationMs: triggerResult.durationMs,
       ...(suppressedReason === undefined ? {} : { suppressedReason }),
-      ...(parsed.stderrPreview === undefined ? {} : { stderrPreview: parsed.stderrPreview }),
+      ...(triggerResult.stderrPreview === undefined
+        ? {}
+        : { stderrPreview: triggerResult.stderrPreview }),
     }
 
     // Do not advance persisted state when a waking decision was suppressed (not delivered).
@@ -1069,6 +1052,79 @@ export class WakeupService {
     return { kind: 'path', path: inv.script }
   }
 
+  private async evaluateTrigger(
+    rule: RuleRecord,
+    input: WakeupScriptInput,
+    signal?: AbortSignal,
+  ): Promise<
+    | {
+        readonly ok: true
+        readonly decision: WakeupScriptDecision
+        readonly stderrPreview?: string
+        readonly durationMs: number
+      }
+    | {
+        readonly ok: false
+        readonly error: string
+        readonly stderrPreview?: string
+        readonly durationMs: number
+      }
+  > {
+    if (rule.trigger.ref.kind === 'builtin') {
+      const startMs = Date.now()
+      try {
+        const decision = evaluateBuiltinTrigger(rule.trigger.ref.builtin, input)
+        return { ok: true, decision, durationMs: Date.now() - startMs }
+      } catch (error: unknown) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+          durationMs: Date.now() - startMs,
+        }
+      }
+    }
+
+    let source: ScriptSource
+    try {
+      source = this.resolveScriptRef(rule.trigger.ref)
+    } catch (error: unknown) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+        durationMs: 0,
+      }
+    }
+
+    const exec = await this.runScript(source, input, rule.limits?.timeoutMs, signal)
+    if (exec.timedOut) {
+      const timeoutMs = rule.limits?.timeoutMs ?? this.config.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS
+      const stderrPreview = exec.stderr.trim() || undefined
+      return {
+        ok: false,
+        error: `Script timed out after ${timeoutMs}ms`,
+        ...(stderrPreview === undefined ? {} : { stderrPreview }),
+        durationMs: exec.durationMs,
+      }
+    }
+
+    const parsed = parseScriptDecision(exec.stdout, exec.exitCode, exec.stderr)
+    if (!parsed.ok) {
+      return {
+        ok: false,
+        error: parsed.error,
+        ...(parsed.stderrPreview === undefined ? {} : { stderrPreview: parsed.stderrPreview }),
+        durationMs: exec.durationMs,
+      }
+    }
+
+    return {
+      ok: true,
+      decision: parsed.decision,
+      ...(parsed.stderrPreview === undefined ? {} : { stderrPreview: parsed.stderrPreview }),
+      durationMs: exec.durationMs,
+    }
+  }
+
   private resolveScriptRef(ref: ScriptRef): ScriptSource {
     if (ref.kind === 'id') {
       const script = this.deps.repository.getScript(ref.id)
@@ -1076,6 +1132,9 @@ export class WakeupService {
         throw new Error(`Referenced script "${ref.id}" not found in registry`)
       }
       return script.source
+    }
+    if (ref.kind === 'builtin') {
+      throw new Error(`Built-in trigger "${ref.builtin}" cannot be used as a script source`)
     }
     return ref
   }

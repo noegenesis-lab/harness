@@ -3,9 +3,13 @@ import { join } from 'node:path'
 import {
   ChildProcessScriptRunner,
   ChildProcessStreamFactory,
+  CustomCliDriver,
+  type DelegationDriver,
+  DelegationService,
   InMemoryWakeupRepository,
   LocalFileSystemPort,
   type Logger,
+  PiRpcDriver,
   type WakeupPluginConfig,
   type WakeupRepository,
   WakeupService,
@@ -45,16 +49,20 @@ function extractTurnEndSessionId(payload: unknown): string | undefined {
   return undefined
 }
 
+export interface DshPluginConfig extends WakeupPluginConfig {
+  readonly delegationDrivers?: readonly DelegationDriver[]
+}
+
 export interface CordisPluginHandle {
   readonly ready: Promise<WakeupService>
 }
 
 /**
- * Mounts the autonomous wakeup plugin onto a DSH Cordis Context.
+ * Mounts the autonomous wakeup and cross-harness delegation plugin onto a DSH Cordis Context.
  */
 export function mountCordisPlugin(
   ctx: DshContext,
-  config: WakeupPluginConfig = {},
+  config: DshPluginConfig = {},
 ): CordisPluginHandle {
   const logger = createCordisLogger(ctx)
   // Never read un-injected `ctx.sessionController` directly on a strict Cordis Context proxy;
@@ -81,8 +89,10 @@ export function mountCordisPlugin(
 
   let domainHandle: DshStorageDomainHandle | undefined
   let serviceInstance: WakeupService | undefined
+  let delegationInstance: DelegationService | undefined
   let unregisterTools: (() => void) | undefined
   let disposeWakeupProvide: (() => void) | undefined
+  let disposeDelegationProvide: (() => void) | undefined
   let disposed = false
   const eventUnsubscribers: Array<() => void> = []
   const pendingTurnEndSessions = new Set<string>()
@@ -111,17 +121,27 @@ export function mountCordisPlugin(
       repository = new InMemoryWakeupRepository()
     }
 
+    const fsPort = new LocalFileSystemPort(config.defaultScriptsDir ?? defaultDshScriptsDir())
     const service = new WakeupService({
       repository,
       runner: new ChildProcessScriptRunner(),
       streamFactory: new ChildProcessStreamFactory(),
       dispatcher,
-      fs: new LocalFileSystemPort(config.defaultScriptsDir ?? defaultDshScriptsDir()),
+      fs: fsPort,
       config,
       logger,
     })
 
+    const delegation = new DelegationService({
+      repository,
+      wakeupService: service,
+      fs: fsPort,
+      drivers: config.delegationDrivers ?? [new PiRpcDriver(), new CustomCliDriver()],
+      logger,
+    })
+
     if (disposed) {
+      await delegation.dispose()
       await service.dispose()
       if (domainHandle !== undefined) {
         await domainHandle.close()
@@ -131,11 +151,13 @@ export function mountCordisPlugin(
     }
 
     serviceInstance = service
+    delegationInstance = delegation
     if (ctx.provide !== undefined) {
       disposeWakeupProvide = ctx.provide('wakeup', service)
+      disposeDelegationProvide = ctx.provide('delegation', delegation)
     }
 
-    unregisterTools = registerWakeupTools(ctx.tools, service)
+    unregisterTools = registerWakeupTools(ctx.tools, service, delegation)
 
     if (ctx.on !== undefined) {
       eventUnsubscribers.push(
@@ -160,6 +182,7 @@ export function mountCordisPlugin(
     }
 
     await service.start()
+    await delegation.start()
     return service
   })()
 
@@ -175,6 +198,10 @@ export function mountCordisPlugin(
       unregisterTools?.()
       unregisterTools = undefined
 
+      if (delegationInstance !== undefined) {
+        await delegationInstance.dispose()
+        delegationInstance = undefined
+      }
       if (activeService !== undefined) {
         await activeService.dispose()
       }
@@ -182,6 +209,8 @@ export function mountCordisPlugin(
         await domainHandle.close()
         domainHandle = undefined
       }
+      disposeDelegationProvide?.()
+      disposeDelegationProvide = undefined
       disposeWakeupProvide?.()
       disposeWakeupProvide = undefined
     },

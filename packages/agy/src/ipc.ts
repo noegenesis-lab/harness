@@ -3,7 +3,8 @@ import { createConnection, createServer, type Server } from 'node:net'
 import { dirname } from 'node:path'
 import {
   type ContextEventInput,
-  createWakeupToolSpecs,
+  createHarnessToolSpecs,
+  type DelegationService,
   type WakeupService,
 } from '@noegenesis/harness-core'
 import type { AgySessionDispatcher } from './agy-dispatcher.js'
@@ -127,6 +128,7 @@ export class WakeupIpcServer {
     private readonly socketPath: string,
     private readonly service: WakeupService,
     private readonly dispatcher: AgySessionDispatcher,
+    private readonly delegation?: DelegationService,
   ) {}
 
   async start(): Promise<void> {
@@ -251,19 +253,22 @@ export class WakeupIpcServer {
           pid: process.pid,
           ruleCount: this.service.listRules().length,
           streamCount: this.service.listStreamSources().length,
+          delegationCount: this.delegation?.listDelegations().length ?? 0,
           agentApiAvailable: Boolean(process.env.ANTIGRAVITY_LS_ADDRESS),
           ...(this.lastSeenConversationId === undefined
             ? {}
             : { lastSeenConversationId: this.lastSeenConversationId }),
         }
       case 'tool/list':
-        return createWakeupToolSpecs(this.service).map((s) => ({
+        return createHarnessToolSpecs(this.service, this.delegation).map((s) => ({
           name: s.name,
           description: s.description,
           inputSchema: s.parameters,
         }))
       case 'tool/call': {
-        const spec = createWakeupToolSpecs(this.service).find((s) => s.name === req.params.name)
+        const spec = createHarnessToolSpecs(this.service, this.delegation).find(
+          (s) => s.name === req.params.name,
+        )
         if (spec === undefined) {
           throw new Error(`Unknown tool "${req.params.name}"`)
         }

@@ -58,7 +58,7 @@ describe('@noegenesis/harness-pi extension', () => {
     await rm(workDir, { recursive: true, force: true })
   })
 
-  it('registers all 6 tools, maps inject/followup/steer to Pi primitives, handles agent_end and persists across reload', async () => {
+  it('registers all 9 tools, maps inject/followup/steer to Pi primitives, handles agent_end and persists across reload', async () => {
     const stateFilePath = join(workDir, 'pi-wakeup-state.json')
     const scriptsDir = join(workDir, 'scripts')
     const mock = createMockPiApi()
@@ -70,7 +70,10 @@ describe('@noegenesis/harness-pi extension', () => {
     })
     const service = await handle.ready
 
-    expect(mock.tools.size).toBe(6)
+    expect(mock.tools.size).toBe(9)
+    expect(mock.tools.has('delegate_spawn')).toBe(true)
+    expect(mock.tools.has('delegate_send')).toBe(true)
+    expect(mock.tools.has('delegate_manage')).toBe(true)
 
     // Save a reusable script via the registered Pi tool
     const scriptTool = mock.tools.get('wakeup_script_manage')

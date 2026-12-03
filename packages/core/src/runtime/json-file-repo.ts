@@ -1,12 +1,14 @@
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import {
+  parseDelegationRecord,
   parseRuleRecord,
   parseScriptRecord,
   parseStagedContextRecord,
   parseStreamSourceRecord,
 } from '../domain/schema.js'
 import type {
+  DelegationRecord,
   RuleRecord,
   ScriptRecord,
   StagedContextRecord,
@@ -20,6 +22,7 @@ interface PersistedSnapshot {
   readonly streamSources: Record<string, StreamSourceRecord>
   readonly rules: Record<string, RuleRecord>
   readonly stagedContexts: Record<string, StagedContextRecord>
+  readonly delegations?: Record<string, DelegationRecord>
 }
 
 /**
@@ -33,6 +36,7 @@ export class JsonFileWakeupRepository implements WakeupRepository {
   private readonly streams = new Map<string, StreamSourceRecord>()
   private readonly rules = new Map<string, RuleRecord>()
   private readonly staged = new Map<string, StagedContextRecord>()
+  private readonly delegations = new Map<string, DelegationRecord>()
   private writeChain: Promise<void> = Promise.resolve()
   private tmpSeq = 0
 
@@ -72,6 +76,10 @@ export class JsonFileWakeupRepository implements WakeupRepository {
       const record = parseStagedContextRecord(value)
       this.staged.set(record.id, record)
     }
+    for (const value of Object.values(parsed.delegations ?? {})) {
+      const record = parseDelegationRecord(value)
+      this.delegations.set(record.id, record)
+    }
   }
 
   private persist<R>(
@@ -80,6 +88,7 @@ export class JsonFileWakeupRepository implements WakeupRepository {
       streams: Map<string, StreamSourceRecord>
       rules: Map<string, RuleRecord>
       staged: Map<string, StagedContextRecord>
+      delegations: Map<string, DelegationRecord>
     }) => { readonly changed: boolean; readonly result: R },
   ): Promise<R> {
     const job = this.writeChain.then(async (): Promise<R> => {
@@ -88,6 +97,7 @@ export class JsonFileWakeupRepository implements WakeupRepository {
         streams: new Map(this.streams),
         rules: new Map(this.rules),
         staged: new Map(this.staged),
+        delegations: new Map(this.delegations),
       }
       const { changed, result } = prepare(draft)
       if (!changed) {
@@ -99,6 +109,7 @@ export class JsonFileWakeupRepository implements WakeupRepository {
         streamSources: Object.fromEntries(draft.streams.entries()),
         rules: Object.fromEntries(draft.rules.entries()),
         stagedContexts: Object.fromEntries(draft.staged.entries()),
+        delegations: Object.fromEntries(draft.delegations.entries()),
       }
       await mkdir(dirname(this.filePath), { recursive: true })
       this.tmpSeq += 1
@@ -115,6 +126,7 @@ export class JsonFileWakeupRepository implements WakeupRepository {
       this.replaceMap(this.streams, draft.streams)
       this.replaceMap(this.rules, draft.rules)
       this.replaceMap(this.staged, draft.staged)
+      this.replaceMap(this.delegations, draft.delegations)
       return result
     })
     this.writeChain = job.then(
@@ -219,6 +231,28 @@ export class JsonFileWakeupRepository implements WakeupRepository {
         if (draft.staged.delete(id)) changed = true
       }
       return { changed, result: undefined }
+    })
+  }
+
+  listDelegations(): DelegationRecord[] {
+    return [...this.delegations.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  }
+
+  getDelegation(id: string): DelegationRecord | undefined {
+    return this.delegations.get(id)
+  }
+
+  putDelegation(record: DelegationRecord): Promise<void> {
+    return this.persist((draft) => {
+      draft.delegations.set(record.id, record)
+      return { changed: true, result: undefined }
+    })
+  }
+
+  deleteDelegation(id: string): Promise<boolean> {
+    return this.persist((draft) => {
+      const deleted = draft.delegations.delete(id)
+      return { changed: deleted, result: deleted }
     })
   }
 }

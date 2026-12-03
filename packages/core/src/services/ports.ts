@@ -1,4 +1,5 @@
 import type {
+  DelegationRecord,
   RuleRecord,
   RuleTarget,
   ScriptRecord,
@@ -27,6 +28,11 @@ export interface WakeupRepository {
   listStagedContexts(scopeKey?: string): StagedContextRecord[]
   putStagedContext(record: StagedContextRecord): Promise<void>
   deleteStagedContexts(ids: readonly string[]): Promise<void>
+
+  listDelegations(): DelegationRecord[]
+  getDelegation(id: string): DelegationRecord | undefined
+  putDelegation(record: DelegationRecord): Promise<void>
+  deleteDelegation(id: string): Promise<boolean>
 }
 
 export interface ScriptExecutionRequest {

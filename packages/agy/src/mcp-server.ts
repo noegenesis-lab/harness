@@ -4,9 +4,12 @@ import { fileURLToPath } from 'node:url'
 import {
   ChildProcessScriptRunner,
   ChildProcessStreamFactory,
-  createWakeupToolSpecs,
+  CustomCliDriver,
+  createHarnessToolSpecs,
+  DelegationService,
   JsonFileWakeupRepository,
   LocalFileSystemPort,
+  PiRpcDriver,
   WakeupService,
 } from '@noegenesis/harness-core'
 import { type AgentApiClient, AgySessionDispatcher } from './agy-dispatcher.js'
@@ -217,7 +220,10 @@ export class AgyMcpHandler {
         case 'ping':
           return { jsonrpc: '2.0', id: req.id, result: {} }
         case 'tools/list': {
-          const specs = createWakeupToolSpecs(null as unknown as WakeupService)
+          const specs = createHarnessToolSpecs(
+            null as unknown as WakeupService,
+            null as unknown as DelegationService,
+          )
           return {
             jsonrpc: '2.0',
             id: req.id,
@@ -317,16 +323,28 @@ export class AgyMcpHandler {
       }
 
       // Sidecar offline fallback: run directly against the shared JSON state file.
+      if (name === 'delegate_spawn' || name === 'delegate_send') {
+        throw new Error(
+          `Tool "${name}" requires a running noema-harness Sidecar or embedded daemon to host persistent subagent processes`,
+        )
+      }
       const repo = await JsonFileWakeupRepository.open(this.paths.stateFilePath)
+      const fsPort = new LocalFileSystemPort(this.paths.scriptsDir)
       const service = new WakeupService({
         repository: repo,
         runner: new ChildProcessScriptRunner(),
         streamFactory: new ChildProcessStreamFactory(),
         dispatcher: new AgySessionDispatcher(),
-        fs: new LocalFileSystemPort(this.paths.scriptsDir),
+        fs: fsPort,
+      })
+      const delegation = new DelegationService({
+        repository: repo,
+        wakeupService: service,
+        fs: fsPort,
+        drivers: [new PiRpcDriver(), new CustomCliDriver()],
       })
       try {
-        const spec = createWakeupToolSpecs(service).find((s) => s.name === name)
+        const spec = createHarnessToolSpecs(service, delegation).find((s) => s.name === name)
         if (spec === undefined) {
           throw new Error(`Unknown tool "${name}"`)
         }
@@ -334,6 +352,7 @@ export class AgyMcpHandler {
           ...(this.defaultSessionId === undefined ? {} : { sessionId: this.defaultSessionId }),
         })
       } finally {
+        await delegation.dispose()
         await service.dispose()
       }
     }
