@@ -6,11 +6,13 @@ import {
   type AgentApiClient,
   CliAgentApiClient,
   resolveAgentApiBin,
+  resolveAgentApiCommand,
 } from '../src/agy-dispatcher.js'
 import { startAgySidecar } from '../src/daemon.js'
 import { runPreInvocationHook, runStopHook } from '../src/hooks.js'
 import { type IpcRequester, IpcTimeoutError, IpcTransportError } from '../src/ipc.js'
 import { AgyMcpHandler } from '../src/mcp-server.js'
+import { FileWakeupQueue } from '../src/wakeup-queue.js'
 
 function createMockAgentApi() {
   const sentMessages: Array<{ conversationId: string; prompt: string }> = []
@@ -446,6 +448,26 @@ describe('@noegenesis/harness-agy Sidecar + MCP + Hooks integration', () => {
     ).toBe(appDataBin)
     expect(resolveAgentApiBin(undefined, { HOME: home }, (p) => p === cliBin)).toBe(cliBin)
     expect(resolveAgentApiBin(undefined, { HOME: home }, () => false)).toBe('agentapi')
+    expect(
+      resolveAgentApiCommand(
+        undefined,
+        { ANTIGRAVITY_AGENTAPI_EXE: '/Users/dev/.local/bin/agy', HOME: home },
+        () => true,
+      ),
+    ).toEqual({
+      command: '/Users/dev/.local/bin/agy',
+      baseArgs: ['agentapi'],
+    })
+    expect(
+      resolveAgentApiCommand(
+        undefined,
+        { ANTIGRAVITY_AGENTAPI_EXE: '/agy/agentapi', HOME: home },
+        () => true,
+      ),
+    ).toEqual({
+      command: '/agy/agentapi',
+      baseArgs: [],
+    })
 
     // 2. CliAgentApiClient appends clear guidance when ANTIGRAVITY_LS_ADDRESS is missing
     const fakeAgentApi = join(workDir, 'fake-agentapi.mjs')
@@ -538,5 +560,120 @@ describe('@noegenesis/harness-agy Sidecar + MCP + Hooks integration', () => {
     expect(mockApi.sentMessages).toHaveLength(0)
 
     await sidecar.stop()
+  })
+
+  it('queues wakeups into FileWakeupQueue when ANTIGRAVITY_LS_ADDRESS is absent, waking active waiters without hook contention and falling back to Stop/PreInvocation hooks when no waiter is armed', async () => {
+    const prevLsAddress = process.env.ANTIGRAVITY_LS_ADDRESS
+    delete process.env.ANTIGRAVITY_LS_ADDRESS
+
+    const paths = {
+      dataDir: workDir,
+      stateFilePath: join(workDir, 'cli-queue-state.json'),
+      scriptsDir: join(workDir, 'cli-queue-scripts'),
+      socketPath: join(workDir, 'cli-queue-wakeup.sock'),
+      wakeupQueueDir: join(workDir, 'wakeups'),
+    }
+
+    const sidecar = await startAgySidecar({ paths })
+    const directIpc = sidecar.ipc.createDirectClient()
+    const queue = new FileWakeupQueue(paths.wakeupQueueDir)
+
+    try {
+      await sidecar.service.saveScript({
+        id: 'cli-queue-trigger',
+        name: 'CLI Queue Trigger',
+        kind: 'trigger',
+        content: `
+          const raw = await new Promise((r) => { let s = ''; process.stdin.on('data', c => s += c); process.stdin.on('end', () => r(s)); });
+          const input = JSON.parse(raw);
+          const msg = input.incomingEvents?.[0]?.payload?.msg ?? 'ping';
+          process.stdout.write(JSON.stringify({ action: 'followup', prompt: 'Wake: ' + msg }));
+        `,
+      })
+      await sidecar.service.putRule({
+        id: 'cli-queue-rule',
+        name: 'CLI Queue Rule',
+        target: { kind: 'session', sessionId: 'conv-wait' },
+        trigger: { ref: { kind: 'id', id: 'cli-queue-trigger' } },
+        drivers: [{ kind: 'event', source: 'delegate:*' }],
+      })
+
+      // 1. Armed waiter receives the wakeup immediately via fs.watch, while PreInvocation does not steal it
+      const waitPromise = queue.waitForWakeups('conv-wait', {
+        timeoutMs: 5_000,
+        pollIntervalMs: 50,
+      })
+
+      // Wait briefly until waiter marker is active
+      for (let i = 0; i < 40; i += 1) {
+        if (await queue.hasActiveWaiter('conv-wait')) break
+        await new Promise((r) => setTimeout(r, 25))
+      }
+      expect(await queue.hasActiveWaiter('conv-wait')).toBe(true)
+
+      const preWhileWaiting = await runPreInvocationHook(
+        { conversationId: 'conv-wait' },
+        { ipcClient: directIpc },
+      )
+      expect(preWhileWaiting.injectSteps).toBeUndefined()
+
+      await sidecar.service.ingestContextEvent({
+        source: 'delegate:sub-1',
+        payload: { msg: 'subagent done' },
+      })
+
+      const waited = await waitPromise
+      expect(waited).toHaveLength(1)
+      expect(waited[0]?.text).toContain('Wake: subagent done')
+      expect(await queue.hasActiveWaiter('conv-wait')).toBe(false)
+
+      // Release turn-end lock so rule can fire again
+      await runStopHook(
+        { conversationId: 'conv-wait', continuationActive: true },
+        { ipcClient: directIpc },
+      )
+
+      // 2. Without an active waiter, Stop hook claims the queued wakeup inline as continuation
+      await sidecar.service.ingestContextEvent({
+        source: 'delegate:sub-2',
+        payload: { msg: 'mid-turn result' },
+      })
+      const stopResult = await runStopHook(
+        { conversationId: 'conv-wait', continuationActive: false },
+        { ipcClient: directIpc },
+      )
+      expect(stopResult.decision).toBe('continue')
+      expect(stopResult.reason).toContain('Wake: mid-turn result')
+
+      // Drained: PreInvocation sees nothing left (zero duplicates)
+      const preAfterStop = await runPreInvocationHook(
+        { conversationId: 'conv-wait' },
+        { ipcClient: directIpc },
+      )
+      expect(preAfterStop.injectSteps).toBeUndefined()
+
+      // Release turn-end lock again and test PreInvocation fallback when no waiter is armed
+      await runStopHook(
+        { conversationId: 'conv-wait', continuationActive: true },
+        { ipcClient: directIpc },
+      )
+      await sidecar.service.ingestContextEvent({
+        source: 'delegate:sub-3',
+        payload: { msg: 'idle missed result' },
+      })
+      const preFallback = await runPreInvocationHook(
+        { conversationId: 'conv-wait' },
+        { ipcClient: directIpc },
+      )
+      expect(preFallback.injectSteps).toHaveLength(1)
+      expect(preFallback.injectSteps?.[0]?.systemMessage.systemMessage).toContain(
+        'Wake: idle missed result',
+      )
+    } finally {
+      await sidecar.stop()
+      if (prevLsAddress !== undefined) {
+        process.env.ANTIGRAVITY_LS_ADDRESS = prevLsAddress
+      }
+    }
   })
 })

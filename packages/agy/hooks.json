@@ -1,5 +1,5 @@
 {
-  "noema-wakeup": {
+  "noema-harness": {
     "PreInvocation": [
       {
         "type": "command",

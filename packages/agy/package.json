@@ -41,7 +41,8 @@
   "bin": {
     "noema-agy-sidecar": "./dist/cli/sidecar.js",
     "noema-agy-mcp": "./dist/cli/mcp-server.js",
-    "noema-agy-hook": "./dist/cli/hook.js"
+    "noema-agy-hook": "./dist/cli/hook.js",
+    "noema-agy-wait": "./dist/cli/wait.js"
   },
   "files": [
     "dist",

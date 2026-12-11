@@ -2,8 +2,9 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import type { DispatchMetadata, RuleTarget, SessionDispatcher } from '@noegenesis/harness-core'
+import type { QueuedWakeup, WakeupQueue } from './wakeup-queue.js'
 
 export interface PendingInjection {
   readonly id: string
@@ -18,8 +19,29 @@ export interface AgentApiClient {
   newConversation(prompt: string): Promise<{ readonly conversationId: string }>
 }
 
+export interface ResolvedAgentApiCommand {
+  readonly command: string
+  readonly baseArgs: readonly string[]
+}
+
+export interface AgySessionDispatcherOptions {
+  readonly wakeupQueue?: WakeupQueue
+  /**
+   * Override whether `agentapi` is considered directly reachable (defaults to
+   * `Boolean(process.env.ANTIGRAVITY_LS_ADDRESS)` when using the default `CliAgentApiClient`).
+   */
+  readonly hasAgentApiEnv?: () => boolean
+}
+
 const DEFAULT_AGENTAPI_TIMEOUT_MS = 30_000
 const MAX_PENDING_INJECTIONS_PER_CONVERSATION = 100
+
+function isMainAgyBinary(binPath: string): boolean {
+  const base = basename(binPath)
+    .toLowerCase()
+    .replace(/\.exe$/, '')
+  return base === 'agy' || base === 'antigravity'
+}
 
 /**
  * Resolve the `agentapi` executable path with automatic discovery across standard Antigravity
@@ -62,6 +84,23 @@ export function resolveAgentApiBin(
   return 'agentapi'
 }
 
+/**
+ * Resolve the executable and base arguments for invoking Antigravity's `agentapi`.
+ * On `agy` CLI (>= 1.5), `ANTIGRAVITY_AGENTAPI_EXE` points to the main `agy` binary
+ * (which requires the leading `agentapi` subcommand, matching `~/.gemini/antigravity-cli/bin/agentapi`).
+ */
+export function resolveAgentApiCommand(
+  explicitBin?: string,
+  env: NodeJS.ProcessEnv = process.env,
+  fileExists: (path: string) => boolean = existsSync,
+): ResolvedAgentApiCommand {
+  const command = resolveAgentApiBin(explicitBin, env, fileExists)
+  return {
+    command,
+    baseArgs: isMainAgyBinary(command) ? ['agentapi'] : [],
+  }
+}
+
 function formatAgentApiError(
   subcommand: 'send-message' | 'new-conversation',
   exitCode: number | null,
@@ -71,7 +110,7 @@ function formatAgentApiError(
   const detail = stderr.trim() || stdout.trim()
   const base = `agentapi ${subcommand} failed (exit=${exitCode ?? 'null'}): ${detail}`
   if (detail.includes('ANTIGRAVITY_LS_ADDRESS')) {
-    return `${base} (Idle background wakeups via agentapi require an Antigravity App Sidecar environment with ANTIGRAVITY_LS_ADDRESS; in agy CLI, use turn_end rules via the Stop hook or inject via the PreInvocation hook.)`
+    return `${base} (Idle background wakeups via agentapi require an Antigravity App Sidecar environment with ANTIGRAVITY_LS_ADDRESS; in agy CLI, arm the background waiter \`noema-agy-wait\` or use turn_end/PreInvocation hooks.)`
   }
   return base
 }
@@ -134,19 +173,19 @@ function runCommandCapture(
  * with optional HTTP fallback to `ConversationService/CreateConversation` for new conversations.
  */
 export class CliAgentApiClient implements AgentApiClient {
-  private readonly agentApiBin: string
+  private readonly agentApiCmd: ResolvedAgentApiCommand
 
   constructor(
     agentApiBin?: string,
     private readonly timeoutMs = DEFAULT_AGENTAPI_TIMEOUT_MS,
   ) {
-    this.agentApiBin = resolveAgentApiBin(agentApiBin)
+    this.agentApiCmd = resolveAgentApiCommand(agentApiBin)
   }
 
   async sendMessage(conversationId: string, prompt: string): Promise<void> {
     const res = await runCommandCapture(
-      this.agentApiBin,
-      ['send-message', conversationId, prompt],
+      this.agentApiCmd.command,
+      [...this.agentApiCmd.baseArgs, 'send-message', conversationId, prompt],
       this.timeoutMs,
     )
     if (res.timedOut) {
@@ -159,8 +198,8 @@ export class CliAgentApiClient implements AgentApiClient {
 
   async newConversation(prompt: string): Promise<{ readonly conversationId: string }> {
     const res = await runCommandCapture(
-      this.agentApiBin,
-      ['new-conversation', prompt],
+      this.agentApiCmd.command,
+      [...this.agentApiCmd.baseArgs, 'new-conversation', prompt],
       this.timeoutMs,
     )
     if (!res.timedOut && res.exitCode === 0) {
@@ -226,15 +265,28 @@ function extractConversationId(output: string): string | undefined {
 /**
  * Antigravity SessionDispatcher:
  * - `inject` queues non-waking context to be injected by the `PreInvocation` Hook.
- * - `followup` / `steer` triggers `agentapi send-message` / `new-conversation`, OR
- *   when invoked inside a `Stop` Hook capture window, returns inline continuation text
- *   for `{ decision: "continue", reason }`.
+ * - `followup` / `steer`:
+ *   1. Inside a `Stop` Hook capture window: returns inline continuation text for `{ decision: "continue", reason }`.
+ *   2. When `ANTIGRAVITY_LS_ADDRESS` (or an explicit `AgentApiClient`) is available: calls `agentapi send-message` / `new-conversation`.
+ *   3. Otherwise (e.g. `agy` CLI embedded MCP daemon): enqueues atomically into the per-session
+ *      `WakeupQueue` so a sandbox-safe `noema-agy-wait` background task triggers Antigravity's native
+ *      reactive wakeup (or `Stop`/`PreInvocation` hooks deliver it if no waiter is armed).
  */
 export class AgySessionDispatcher implements SessionDispatcher {
   private readonly pendingInjections = new Map<string, PendingInjection[]>()
   private readonly stopCaptures = new Map<string, string[]>()
+  private readonly agentApi: AgentApiClient
+  private readonly hasExplicitAgentApi: boolean
+  private readonly wakeupQueue: WakeupQueue | undefined
+  private readonly hasAgentApiEnv: () => boolean
 
-  constructor(private readonly agentApi: AgentApiClient = new CliAgentApiClient()) {}
+  constructor(agentApi?: AgentApiClient, options: AgySessionDispatcherOptions = {}) {
+    this.hasExplicitAgentApi = agentApi !== undefined
+    this.agentApi = agentApi ?? new CliAgentApiClient()
+    this.wakeupQueue = options.wakeupQueue
+    this.hasAgentApiEnv =
+      options.hasAgentApiEnv ?? (() => Boolean(process.env.ANTIGRAVITY_LS_ADDRESS))
+  }
 
   async inject(
     target: RuleTarget,
@@ -270,6 +322,18 @@ export class AgySessionDispatcher implements SessionDispatcher {
   }
 
   /**
+   * Claim queued wakeups for a conversation ONLY when no live `noema-agy-wait` background task
+   * is actively watching the queue, preventing contention while ensuring wakeups are never lost.
+   */
+  async claimQueuedWakeupsIfNoWaiter(conversationId: string): Promise<QueuedWakeup[]> {
+    if (this.wakeupQueue === undefined) return []
+    if (await this.wakeupQueue.hasActiveWaiter(conversationId)) {
+      return []
+    }
+    return this.wakeupQueue.claimAll(conversationId)
+  }
+
+  /**
    * Capture synchronous `turn_end` wakeups triggered during a `Stop` Hook so they can be
    * returned inline via `{ decision: "continue", reason }` instead of racing with `agentapi`.
    */
@@ -289,9 +353,9 @@ export class AgySessionDispatcher implements SessionDispatcher {
 
   async wakeup(
     target: RuleTarget,
-    _mode: 'followup' | 'steer',
+    mode: 'followup' | 'steer',
     text: string,
-    _meta: DispatchMetadata,
+    meta: DispatchMetadata,
   ): Promise<{ readonly sessionId: string }> {
     if (target.kind === 'new') {
       const created = await this.agentApi.newConversation(text)
@@ -311,9 +375,34 @@ export class AgySessionDispatcher implements SessionDispatcher {
       return { sessionId: target.sessionId }
     }
 
+    const canCallAgentApi = this.hasExplicitAgentApi || this.hasAgentApiEnv()
+    if (!canCallAgentApi && this.wakeupQueue !== undefined) {
+      await this.wakeupQueue.enqueue({
+        sessionId: target.sessionId,
+        mode,
+        text: combinedText,
+        meta,
+      })
+      return { sessionId: target.sessionId }
+    }
+
     try {
       await this.agentApi.sendMessage(target.sessionId, combinedText)
     } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : String(error)
+      if (
+        !this.hasExplicitAgentApi &&
+        this.wakeupQueue !== undefined &&
+        msg.includes('ANTIGRAVITY_LS_ADDRESS')
+      ) {
+        await this.wakeupQueue.enqueue({
+          sessionId: target.sessionId,
+          mode,
+          text: combinedText,
+          meta,
+        })
+        return { sessionId: target.sessionId }
+      }
       // Restore drained injections if sendMessage failed so context is not lost.
       if (pending.length > 0) {
         const existing = this.pendingInjections.get(target.sessionId) ?? []

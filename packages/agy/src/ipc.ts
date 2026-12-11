@@ -129,6 +129,7 @@ export class WakeupIpcServer {
     private readonly service: WakeupService,
     private readonly dispatcher: AgySessionDispatcher,
     private readonly delegation?: DelegationService,
+    private readonly wakeupQueueDir?: string,
   ) {}
 
   async start(): Promise<void> {
@@ -255,6 +256,7 @@ export class WakeupIpcServer {
           streamCount: this.service.listStreamSources().length,
           delegationCount: this.delegation?.listDelegations().length ?? 0,
           agentApiAvailable: Boolean(process.env.ANTIGRAVITY_LS_ADDRESS),
+          ...(this.wakeupQueueDir === undefined ? {} : { wakeupQueueDir: this.wakeupQueueDir }),
           ...(this.lastSeenConversationId === undefined
             ? {}
             : { lastSeenConversationId: this.lastSeenConversationId }),
@@ -284,12 +286,19 @@ export class WakeupIpcServer {
           this.lastSeenConversationId = req.params.conversationId
         }
         const pending = this.dispatcher.drainPendingInjections(req.params.conversationId)
-        if (pending.length === 0) {
+        const queuedWakeups = await this.dispatcher.claimQueuedWakeupsIfNoWaiter(
+          req.params.conversationId,
+        )
+        const messages = [
+          ...pending.map((item) => item.text),
+          ...queuedWakeups.map((item) => item.text),
+        ]
+        if (messages.length === 0) {
           return {} satisfies PreInvocationHookResponse
         }
         return {
-          injectSteps: pending.map((item) => ({
-            systemMessage: { systemMessage: item.text },
+          injectSteps: messages.map((text) => ({
+            systemMessage: { systemMessage: text },
           })),
         } satisfies PreInvocationHookResponse
       }
@@ -306,16 +315,20 @@ export class WakeupIpcServer {
           this.service.releaseTurnEndLocks(req.params.conversationId)
           return { decision: 'allow' } satisfies StopHookResponse
         }
+        const queuedWakeups = await this.dispatcher.claimQueuedWakeupsIfNoWaiter(
+          req.params.conversationId,
+        )
         const continuations = await this.dispatcher.captureStopContinuations(
           req.params.conversationId,
           () => this.service.onSessionTurnEnd(req.params.conversationId),
         )
-        if (continuations.length === 0) {
+        const combined = [...queuedWakeups.map((item) => item.text), ...continuations]
+        if (combined.length === 0) {
           return { decision: 'allow' } satisfies StopHookResponse
         }
         return {
           decision: 'continue',
-          reason: continuations.join('\n\n---\n\n'),
+          reason: combined.join('\n\n---\n\n'),
         } satisfies StopHookResponse
       }
     }

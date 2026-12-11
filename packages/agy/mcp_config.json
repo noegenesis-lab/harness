@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "noema-wakeup": {
+    "mcp": {
       "command": "node",
       "args": ["${PLUGIN_ROOT}/dist/cli/mcp-server.js"],
       "cwd": "${PLUGIN_ROOT}"

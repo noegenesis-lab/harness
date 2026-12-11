@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 export interface AgyPaths {
@@ -7,6 +7,7 @@ export interface AgyPaths {
   readonly stateFilePath: string
   readonly scriptsDir: string
   readonly socketPath: string
+  readonly wakeupQueueDir: string
 }
 
 export function defaultHomeSocketPath(): string {
@@ -17,7 +18,24 @@ export function defaultHomeSocketPath(): string {
 }
 
 /**
- * Resolve persistent paths for the Antigravity plugin (Sidecar, MCP Server, and Hooks).
+ * Default per-user wakeup queue directory under the OS temp directory.
+ * Placed under `tmpdir()` (mode `0o700`) so `noema-agy-wait` background tasks can watch
+ * and atomically consume wakeup events inside Antigravity's standard terminal sandbox
+ * without requiring `BypassSandbox`.
+ */
+export function defaultWakeupQueueDir(): string {
+  const userKey =
+    typeof process.getuid === 'function'
+      ? String(process.getuid())
+      : createHash('sha256')
+          .update(process.env.USERNAME ?? homedir())
+          .digest('hex')
+          .slice(0, 12)
+  return join(tmpdir(), `noema-harness-${userKey}`, 'wakeups')
+}
+
+/**
+ * Resolve persistent paths for the Antigravity plugin (Sidecar, MCP Server, Hooks, and Waiter).
  * Respects `NOEMA_WAKEUP_DATA_DIR`, Antigravity's `PLUGIN_DATA`, and falls back to `~/.gemini/noema-wakeup`.
  */
 export function resolveAgyPaths(overrides?: Partial<AgyPaths>): AgyPaths {
@@ -40,5 +58,8 @@ export function resolveAgyPaths(overrides?: Partial<AgyPaths>): AgyPaths {
 
   const socketPath = overrides?.socketPath ?? process.env.NOEMA_WAKEUP_SOCKET ?? defaultSocket
 
-  return { dataDir, stateFilePath, scriptsDir, socketPath }
+  const wakeupQueueDir =
+    overrides?.wakeupQueueDir ?? process.env.NOEMA_WAKEUP_QUEUE_DIR ?? defaultWakeupQueueDir()
+
+  return { dataDir, stateFilePath, scriptsDir, socketPath, wakeupQueueDir }
 }

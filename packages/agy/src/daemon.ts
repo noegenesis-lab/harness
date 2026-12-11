@@ -14,11 +14,13 @@ import {
 import { type AgentApiClient, AgySessionDispatcher } from './agy-dispatcher.js'
 import { WakeupIpcServer } from './ipc.js'
 import { type AgyPaths, resolveAgyPaths } from './paths.js'
+import { FileWakeupQueue, type WakeupQueue } from './wakeup-queue.js'
 
 export interface AgySidecarOptions extends WakeupPluginConfig {
   readonly paths?: Partial<AgyPaths>
   readonly repository?: WakeupRepository
   readonly agentApi?: AgentApiClient
+  readonly wakeupQueue?: WakeupQueue
   readonly delegationDrivers?: readonly DelegationDriver[]
   readonly logger?: Logger
 }
@@ -28,6 +30,7 @@ export interface AgySidecarHandle {
   readonly service: WakeupService
   readonly delegation: DelegationService
   readonly dispatcher: AgySessionDispatcher
+  readonly wakeupQueue: WakeupQueue
   readonly ipc: WakeupIpcServer
   stop(): Promise<void>
 }
@@ -41,7 +44,8 @@ export async function startAgySidecar(options: AgySidecarOptions = {}): Promise<
   const paths = resolveAgyPaths(options.paths)
   const repository =
     options.repository ?? (await JsonFileWakeupRepository.open(paths.stateFilePath))
-  const dispatcher = new AgySessionDispatcher(options.agentApi)
+  const wakeupQueue = options.wakeupQueue ?? new FileWakeupQueue(paths.wakeupQueueDir)
+  const dispatcher = new AgySessionDispatcher(options.agentApi, { wakeupQueue })
   const fsPort = new LocalFileSystemPort(options.defaultScriptsDir ?? paths.scriptsDir)
 
   const service = new WakeupService({
@@ -62,7 +66,13 @@ export async function startAgySidecar(options: AgySidecarOptions = {}): Promise<
     ...(options.logger === undefined ? {} : { logger: options.logger }),
   })
 
-  const ipc = new WakeupIpcServer(paths.socketPath, service, dispatcher, delegation)
+  const ipc = new WakeupIpcServer(
+    paths.socketPath,
+    service,
+    dispatcher,
+    delegation,
+    paths.wakeupQueueDir,
+  )
   await ipc.start()
   await service.start()
   await delegation.start()
@@ -72,6 +82,7 @@ export async function startAgySidecar(options: AgySidecarOptions = {}): Promise<
     service,
     delegation,
     dispatcher,
+    wakeupQueue,
     ipc,
     async stop() {
       await ipc.stop()

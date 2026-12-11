@@ -15,6 +15,7 @@ import { type AgentApiClient, AgySessionDispatcher } from './agy-dispatcher.js'
 import { type AgySidecarHandle, startAgySidecar } from './daemon.js'
 import { type IpcRequester, IpcTransportError, WakeupIpcClient } from './ipc.js'
 import { type AgyPaths, defaultHomeSocketPath, resolveAgyPaths } from './paths.js'
+import { FileWakeupQueue } from './wakeup-queue.js'
 
 function readPackageVersion(): string {
   try {
@@ -333,7 +334,9 @@ export class AgyMcpHandler {
         repository: repo,
         runner: new ChildProcessScriptRunner(),
         streamFactory: new ChildProcessStreamFactory(),
-        dispatcher: new AgySessionDispatcher(),
+        dispatcher: new AgySessionDispatcher(undefined, {
+          wakeupQueue: new FileWakeupQueue(this.paths.wakeupQueueDir),
+        }),
         fs: fsPort,
       })
       const delegation = new DelegationService({
