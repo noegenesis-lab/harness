@@ -6,15 +6,15 @@ import {
   parseScriptRecord,
   parseStagedContextRecord,
   parseStreamSourceRecord,
-} from '../domain/schema.js'
+} from '../../domain/schema.js'
 import type {
   DelegationRecord,
   RuleRecord,
   ScriptRecord,
   StagedContextRecord,
   StreamSourceRecord,
-} from '../domain/types.js'
-import type { WakeupRepository } from '../services/ports.js'
+} from '../../domain/types.js'
+import type { WakeupRepository } from '../../services/ports.js'
 
 interface PersistedSnapshot {
   readonly version: 1

@@ -1,7 +1,7 @@
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import type { FileSystemPort } from '../services/ports.js'
+import type { FileSystemPort } from '../../services/ports.js'
 
 export class LocalFileSystemPort implements FileSystemPort {
   private readonly fallbackDir: string

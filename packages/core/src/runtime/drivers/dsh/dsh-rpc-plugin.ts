@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { LfLineSplitter } from './jsonl-stream-parser.js'
+import { LfLineSplitter } from '../../stdio/jsonl-stream-parser.js'
 
 interface DshModelSelection {
   readonly provider: string

@@ -9,7 +9,7 @@ import type {
   TriggerKind,
 } from '../domain/types.js'
 
-export interface WakeupRepository {
+export interface WakeupStateRepository {
   listScripts(): ScriptRecord[]
   getScript(id: string): ScriptRecord | undefined
   putScript(record: ScriptRecord): Promise<void>
@@ -28,12 +28,18 @@ export interface WakeupRepository {
   listStagedContexts(scopeKey?: string): StagedContextRecord[]
   putStagedContext(record: StagedContextRecord): Promise<void>
   deleteStagedContexts(ids: readonly string[]): Promise<void>
+}
 
+export interface DelegationRepository {
   listDelegations(): DelegationRecord[]
   getDelegation(id: string): DelegationRecord | undefined
   putDelegation(record: DelegationRecord): Promise<void>
   deleteDelegation(id: string): Promise<boolean>
 }
+
+export interface WakeupRepository extends WakeupStateRepository, DelegationRepository {}
+
+export type HarnessRepository = WakeupRepository
 
 export interface ScriptExecutionRequest {
   readonly source: ScriptSource

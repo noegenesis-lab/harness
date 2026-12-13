@@ -2,19 +2,19 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { RuleTarget } from '../src/domain/types.js'
-import { ChildProcessScriptRunner } from '../src/runtime/child-process-runner.js'
-import { ChildProcessStreamFactory } from '../src/runtime/child-process-stream.js'
-import { InMemoryWakeupRepository } from '../src/runtime/in-memory-repo.js'
-import { LocalFileSystemPort } from '../src/runtime/local-file-system.js'
-import type {
-  DispatchMetadata,
-  SessionDispatcher,
-  StreamProcessFactory,
-} from '../src/services/ports.js'
-import { StreamSourceManager } from '../src/services/stream-manager.js'
-import { WakeupService } from '../src/services/wakeup-service.js'
-import { createWakeupToolSpecs } from '../src/tools/tool-specs.js'
+import {
+  ChildProcessScriptRunner,
+  ChildProcessStreamFactory,
+  createWakeupToolSpecs,
+  type DispatchMetadata,
+  InMemoryWakeupRepository,
+  LocalFileSystemPort,
+  type RuleTarget,
+  type SessionDispatcher,
+  type StreamProcessFactory,
+  StreamSourceManager,
+  WakeupService,
+} from '../src/index.js'
 
 interface RecordedDispatch {
   kind: 'inject' | 'followup' | 'steer'

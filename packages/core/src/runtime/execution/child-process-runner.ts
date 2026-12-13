@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process'
 import { extname } from 'node:path'
-import type { ScriptSource } from '../domain/types.js'
+import type { ScriptSource } from '../../domain/types.js'
 import type {
   ScriptExecutionRequest,
   ScriptExecutionResult,
   ScriptRunner,
-} from '../services/ports.js'
+} from '../../services/ports.js'
 
 const JS_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts'])
 const MAX_STDERR_BYTES = 65_536

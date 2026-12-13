@@ -8,6 +8,7 @@ import {
   createHarnessToolSpecs,
   type DelegationDriver,
   DelegationService,
+  harnessToolMetadata,
   JsonFileWakeupRepository,
   LocalFileSystemPort,
   type Logger,
@@ -100,11 +101,7 @@ export function mountPiExtension(
   })()
 
   // Register tools synchronously at extension init; each execution awaits `ready`.
-  const placeholderSpecs = createHarnessToolSpecs(
-    null as unknown as WakeupService,
-    null as unknown as DelegationService,
-  )
-  for (const template of placeholderSpecs) {
+  for (const template of harnessToolMetadata) {
     pi.registerTool({
       name: template.name,
       label: template.label,

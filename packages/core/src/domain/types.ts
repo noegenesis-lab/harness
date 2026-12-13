@@ -280,6 +280,8 @@ export interface WakeupPluginConfig {
   readonly defaultTimeoutMs?: number
   readonly defaultScriptsDir?: string
   readonly maxStdoutBytes?: number
+  /** Maximum deferred incoming events buffered per rule while awaiting turn end (default: 256). */
+  readonly maxDeferredEvents?: number
 }
 
 export const DEFAULT_TIMEOUT_MS = 30_000

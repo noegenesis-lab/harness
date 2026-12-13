@@ -1,4 +1,5 @@
 import type { ContextEventInput, StreamSourceRecord } from '../domain/types.js'
+import { KeyedQueue } from './keyed-queue.js'
 import type { Clock, Logger, StreamProcessFactory, StreamProcessHandle } from './ports.js'
 
 export type StreamRuntimeState = 'stopped' | 'running' | 'restarting' | 'error'
@@ -64,7 +65,7 @@ function extractNdjsonMeta(payload: unknown): { type?: string; dedupeKey?: strin
  */
 export class StreamSourceManager {
   private readonly entries = new Map<string, ManagedStreamEntry>()
-  private readonly opsById = new Map<string, Promise<void>>()
+  private readonly opsQueue = new KeyedQueue()
   private disposed = false
 
   constructor(
@@ -74,20 +75,8 @@ export class StreamSourceManager {
     private readonly logger: Logger,
   ) {}
 
-  private serializeById(id: string, fn: () => Promise<void>): Promise<void> {
-    const prev = this.opsById.get(id) ?? Promise.resolve()
-    const next = prev.then(fn, fn)
-    const tracked = next.finally(() => {
-      if (this.opsById.get(id) === tracked) {
-        this.opsById.delete(id)
-      }
-    })
-    this.opsById.set(id, tracked)
-    return tracked
-  }
-
   sync(record: StreamSourceRecord): Promise<void> {
-    return this.serializeById(record.id, async () => {
+    return this.opsQueue.enqueue(record.id, async () => {
       if (this.disposed) return
       await this.stopEntry(record.id)
       if (record.enabled && !this.disposed) {
@@ -97,7 +86,7 @@ export class StreamSourceManager {
   }
 
   stop(id: string): Promise<void> {
-    return this.serializeById(id, () => this.stopEntry(id))
+    return this.opsQueue.enqueue(id, () => this.stopEntry(id))
   }
 
   private async stopEntry(id: string): Promise<void> {
@@ -123,7 +112,7 @@ export class StreamSourceManager {
 
   async stopAll(): Promise<void> {
     this.disposed = true
-    const ids = new Set<string>([...this.entries.keys(), ...this.opsById.keys()])
+    const ids = new Set<string>([...this.entries.keys(), ...this.opsQueue.keys()])
     await Promise.all([...ids].map((id) => this.stop(id)))
   }
 

@@ -7,6 +7,7 @@ import {
   createDefaultDelegationDrivers,
   createHarnessToolSpecs,
   DelegationService,
+  harnessToolMetadata,
   JsonFileWakeupRepository,
   LocalFileSystemPort,
   WakeupService,
@@ -219,15 +220,11 @@ export class AgyMcpHandler {
         case 'ping':
           return { jsonrpc: '2.0', id: req.id, result: {} }
         case 'tools/list': {
-          const specs = createHarnessToolSpecs(
-            null as unknown as WakeupService,
-            null as unknown as DelegationService,
-          )
           return {
             jsonrpc: '2.0',
             id: req.id,
             result: {
-              tools: specs.map((s) => ({
+              tools: harnessToolMetadata.map((s) => ({
                 name: s.name,
                 description: s.description,
                 inputSchema: s.parameters,
