@@ -4,8 +4,8 @@ import type {
   ScriptRecord,
   StagedContextRecord,
   StreamSourceRecord,
-} from '../domain/types.js'
-import type { WakeupRepository } from '../services/ports.js'
+} from '../../domain/types.js'
+import type { WakeupRepository } from '../../services/ports.js'
 
 /** Pure in-memory repository for unit tests and ephemeral hosts. */
 export class InMemoryWakeupRepository implements WakeupRepository {

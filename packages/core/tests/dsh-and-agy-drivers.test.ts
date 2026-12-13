@@ -3,20 +3,23 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { RuleTarget } from '../src/domain/types.js'
-import { AgyAcpDriver } from '../src/runtime/agy-acp-driver.js'
-import { ChildProcessScriptRunner } from '../src/runtime/child-process-runner.js'
-import { ChildProcessStreamFactory } from '../src/runtime/child-process-stream.js'
-import { CustomCliDriver } from '../src/runtime/custom-cli-driver.js'
-import { DshRpcDriver } from '../src/runtime/dsh-rpc-driver.js'
-import { runDshRpcServer } from '../src/runtime/dsh-rpc-plugin.js'
-import { InMemoryWakeupRepository } from '../src/runtime/in-memory-repo.js'
-import { JsonFileWakeupRepository } from '../src/runtime/json-file-repo.js'
-import { LocalFileSystemPort } from '../src/runtime/local-file-system.js'
-import { PiRpcDriver } from '../src/runtime/pi-rpc-driver.js'
-import { DelegationService } from '../src/services/delegation-service.js'
-import type { DispatchMetadata, SessionDispatcher } from '../src/services/ports.js'
-import { WakeupService } from '../src/services/wakeup-service.js'
+import {
+  AgyAcpDriver,
+  ChildProcessScriptRunner,
+  ChildProcessStreamFactory,
+  CustomCliDriver,
+  DelegationService,
+  type DispatchMetadata,
+  DshRpcDriver,
+  InMemoryWakeupRepository,
+  JsonFileWakeupRepository,
+  LocalFileSystemPort,
+  PiRpcDriver,
+  type RuleTarget,
+  runDshRpcServer,
+  type SessionDispatcher,
+  WakeupService,
+} from '../src/index.js'
 
 interface RecordedDispatch {
   kind: 'inject' | 'followup' | 'steer'

@@ -3,7 +3,7 @@ import type {
   StreamProcessFactory,
   StreamProcessHandle,
   StreamSpawnRequest,
-} from '../services/ports.js'
+} from '../../services/ports.js'
 
 const MAX_STREAM_LINE_CHARS = 1_048_576
 

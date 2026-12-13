@@ -1,45 +1,59 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { dirname, join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import {
-  type CustomCliProtocol,
-  DEFAULT_DELEGATION_PREVIEW_CHARS,
-  type DelegationEventPayload,
-  type DelegationGroupSummary,
-  type DelegationHarness,
-  type DelegationNotifyMode,
-  type DelegationRecord,
-  type DelegationSendMode,
-  type DelegationStatus,
-  type DelegationTurnRecord,
+  applyTurnSettlement,
+  markAllOpenTurnsFailed,
+  markTurnIndexFailed,
+  planTurnSettlement,
+  truncatePreview,
+} from '../domain/delegation-turns.js'
+import type {
+  CustomCliProtocol,
+  DelegationHarness,
+  DelegationNotifyMode,
+  DelegationRecord,
+  DelegationSendMode,
+  DelegationStatus,
+  DelegationTurnRecord,
 } from '../domain/types.js'
+import {
+  DelegationNotificationManager,
+  type DelegationWakeupHost,
+  groupCoordinationKey,
+} from './delegation-notifications.js'
+import { DelegationOutputStore, type ReadDelegationOutputResult } from './delegation-output.js'
 import type {
   DelegationDriver,
   DelegationSessionHandle,
   DelegationTurnResult,
 } from './delegation-ports.js'
+import { KeyedQueue } from './keyed-queue.js'
 import {
   type Clock,
+  type DelegationRepository,
   type FileSystemPort,
   type Logger,
   noopLogger,
   systemClock,
-  type WakeupRepository,
 } from './ports.js'
-import type { WakeupService } from './wakeup-service.js'
+
+export type { ReadDelegationOutputResult } from './delegation-output.js'
 
 const MAX_PROMPT_PREVIEW_CHARS = 512
 
 export interface DelegationServiceConfig {
-  readonly defaultCwd?: string
-  readonly outputsDir?: string
+  /** Maximum characters stored inline in turn `outputPreview` before spilling to disk. */
   readonly maxPreviewChars?: number
-  /** Optional recursion ceiling; undefined means unrestricted (minimal-guardrail default). */
+  /** Optional root directory for spilled full outputs (defaults to `<scriptsDir>/../delegations`). */
+  readonly outputsDir?: string
+  /** Optional opt-in recursion depth cap (`undefined` = unlimited, per maximum-freedom principle). */
   readonly maxDepth?: number
+  /** Optional default working directory when `spawn.cwd` is omitted. */
+  readonly defaultCwd?: string
 }
 
 export interface DelegationServiceDeps {
-  readonly repository: WakeupRepository
-  readonly wakeupService: WakeupService
+  readonly repository: DelegationRepository
+  readonly wakeupService: DelegationWakeupHost
   readonly fs: FileSystemPort
   readonly drivers: readonly DelegationDriver[]
   readonly config?: DelegationServiceConfig
@@ -89,78 +103,13 @@ export interface SendDelegationResult {
   readonly remoteSessionId?: string
 }
 
-export interface ReadDelegationOutputResult {
-  readonly delegationId: string
-  readonly turnIndex: number
-  readonly content: string
-  readonly fromFile: boolean
-  readonly outputFilePath?: string
-}
-
 function sanitizeFragment(raw: string): string {
   const cleaned = raw
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
     .replace(/^-+|-+$/g, '')
-  return cleaned.length > 0 ? cleaned.slice(0, 32) : 'task'
-}
-
-function truncatePreview(text: string, maxChars: number): { preview: string; truncated: boolean } {
-  if (text.length <= maxChars) {
-    return { preview: text, truncated: false }
-  }
-  return {
-    preview: `${text.slice(0, maxChars)}\n... [truncated ${text.length - maxChars} chars]`,
-    truncated: true,
-  }
-}
-
-function computeGroupRuleId(parentSessionId: string, groupId: string): string {
-  const hash = createHash('sha256')
-    .update(`${parentSessionId}\0${groupId}`)
-    .digest('hex')
-    .slice(0, 8)
-  return `delegate-group-${sanitizeFragment(groupId)}-${hash}`
-}
-
-function computeGroupSummary(
-  records: readonly DelegationRecord[],
-  parentSessionId: string,
-  groupId: string,
-): DelegationGroupSummary {
-  let total = 0
-  let starting = 0
-  let running = 0
-  let idle = 0
-  let closed = 0
-  let cancelled = 0
-  let failed = 0
-  for (const r of records) {
-    if (r.parentSessionId !== parentSessionId || r.groupId !== groupId) continue
-    total += 1
-    switch (r.status) {
-      case 'starting':
-        starting += 1
-        break
-      case 'running':
-        running += 1
-        break
-      case 'idle':
-        idle += 1
-        break
-      case 'closed':
-        closed += 1
-        break
-      case 'cancelled':
-        cancelled += 1
-        break
-      case 'failed':
-        failed += 1
-        break
-    }
-  }
-  return { total, starting, running, idle, closed, cancelled, failed }
+  return cleaned.length > 0 ? cleaned.slice(0, 24) : 'task'
 }
 
 /**
@@ -174,10 +123,12 @@ export class DelegationService {
   private readonly clock: Clock
   private readonly logger: Logger
   private readonly config: DelegationServiceConfig
+  private readonly notifications: DelegationNotificationManager
+  private readonly outputStore: DelegationOutputStore
   private readonly driverMap = new Map<DelegationHarness, DelegationDriver>()
   private readonly handles = new Map<string, DelegationSessionHandle>()
   private readonly closingIds = new Set<string>()
-  private readonly mutations = new Map<string, Promise<unknown>>()
+  private readonly mutations = new KeyedQueue()
   private started = false
   private disposed = false
 
@@ -185,6 +136,13 @@ export class DelegationService {
     this.clock = deps.clock ?? systemClock
     this.logger = deps.logger ?? noopLogger
     this.config = deps.config ?? {}
+    this.notifications = new DelegationNotificationManager(deps.repository, deps.wakeupService)
+    this.outputStore = new DelegationOutputStore(
+      deps.fs,
+      this.logger,
+      this.config.maxPreviewChars,
+      this.config.outputsDir,
+    )
     for (const driver of deps.drivers) {
       this.driverMap.set(driver.harness, driver)
     }
@@ -213,7 +171,7 @@ export class DelegationService {
       if (record.status !== 'starting' && record.status !== 'running') continue
 
       const errorMessage = 'Host restarted while delegation turn was in progress'
-      const turns = this.markLatestOpenTurnFailed(record.turns, nowIso, errorMessage)
+      const turns = markAllOpenTurnsFailed(record.turns, nowIso, errorMessage)
       const updated: DelegationRecord = {
         ...record,
         status: 'failed',
@@ -222,11 +180,12 @@ export class DelegationService {
         updatedAt: nowIso,
       }
       await this.deps.repository.putDelegation(updated)
-      await this.emitDelegationEvent(updated, 'failed', {
+      const event = this.notifications.buildEvent(updated, 'failed', {
         turnIndex: turns.length > 0 ? turns[turns.length - 1]?.turnIndex : undefined,
         ok: false,
         error: errorMessage,
       })
+      await this.notifications.deliver(updated, event, () => this.disposed)
     }
   }
 
@@ -306,95 +265,88 @@ export class DelegationService {
 
     const id = `del-${sanitizeFragment(req.name ?? req.harness)}-${randomUUID().slice(0, 8)}`
     const cwd = req.cwd?.trim() || this.config.defaultCwd || process.cwd()
-    const nowIso = new Date(this.clock.now()).toISOString()
 
-    let notifyRuleId: string | undefined
-    let createdDedicatedRule = false
-    if (notifyMode === 'on_turn') {
-      const ruleId = `delegate-notify-${id}`
-      await this.deps.wakeupService.putRule({
-        id: ruleId,
-        name: `Delegate notify (${req.name ?? id})`,
-        description: `Auto-bound notification rule for delegation ${id} (${req.harness}).`,
-        target: { kind: 'session', sessionId: req.parentSessionId },
-        trigger: {
-          ref: { kind: 'builtin', builtin: 'delegation_notify' },
-          params: { mode: 'on_turn', delegationId: id },
-        },
-        drivers: [{ kind: 'event', source: `delegation:${id}` }],
-      })
-      notifyRuleId = ruleId
-      createdDedicatedRule = true
-    } else if (notifyMode === 'on_group_settled' && req.groupId !== undefined) {
-      const ruleId = computeGroupRuleId(req.parentSessionId, req.groupId)
-      const existingRule = this.deps.wakeupService.getRule(ruleId)
-      if (existingRule === undefined || existingRule.status === 'completed') {
-        await this.deps.wakeupService.putRule({
-          id: ruleId,
-          name: `Delegate group notify (${req.groupId})`,
-          description: `Auto-bound fan-out settlement rule for delegation group "${req.groupId}".`,
-          target: { kind: 'session', sessionId: req.parentSessionId },
-          trigger: {
-            ref: { kind: 'builtin', builtin: 'delegation_notify' },
-            params: {
-              mode: 'on_group_settled',
-              groupId: req.groupId,
-              parentSessionId: req.parentSessionId,
-            },
-          },
-          drivers: [{ kind: 'event', source: 'delegation:*' }],
+    // Serialize group rule binding + initial record insertion with concurrent group closures
+    // while keeping driver startup outside the lock so fan-out launches remain parallel.
+    const setupKey =
+      req.groupId !== undefined
+        ? groupCoordinationKey(req.parentSessionId, req.groupId)
+        : `delegation:${id}`
+
+    const { initialRecord, notifyRuleId, createdDedicatedRule } = await this.mutations.enqueue(
+      setupKey,
+      async () => {
+        if (this.disposed) {
+          throw new Error('DelegationService is disposed')
+        }
+        const nowIso = new Date(this.clock.now()).toISOString()
+        const binding = await this.notifications.bindRuleForSpawn({
+          delegationId: id,
+          parentSessionId: req.parentSessionId,
+          harness: req.harness,
+          notifyMode,
+          ...(req.name === undefined ? {} : { name: req.name }),
+          ...(req.groupId === undefined ? {} : { groupId: req.groupId }),
         })
-      }
-      notifyRuleId = ruleId
-    }
 
-    const firstTurn: DelegationTurnRecord = {
-      turnIndex: 1,
-      sentAt: nowIso,
-      promptPreview: truncatePreview(req.prompt, MAX_PROMPT_PREVIEW_CHARS).preview,
-    }
+        const firstTurn: DelegationTurnRecord = {
+          turnIndex: 1,
+          sentAt: nowIso,
+          promptPreview: truncatePreview(req.prompt, MAX_PROMPT_PREVIEW_CHARS).preview,
+        }
 
-    const initialRecord: DelegationRecord = {
-      id,
-      parentSessionId: req.parentSessionId,
-      harness: req.harness,
-      cwd,
-      status: 'starting',
-      depth,
-      notifyMode,
-      turns: [firstTurn],
-      createdAt: nowIso,
-      updatedAt: nowIso,
-      ...(req.groupId === undefined ? {} : { groupId: req.groupId }),
-      ...(req.name === undefined ? {} : { name: req.name }),
-      ...(req.model === undefined ? {} : { model: req.model }),
-      ...(req.extraArgs === undefined ? {} : { extraArgs: [...req.extraArgs] }),
-      ...(req.customCommand === undefined ? {} : { customCommand: [...req.customCommand] }),
-      ...(req.customProtocol === undefined ? {} : { customProtocol: req.customProtocol }),
-      ...(req.resumeSessionId === undefined ? {} : { remoteSessionId: req.resumeSessionId }),
-      ...(notifyRuleId === undefined ? {} : { notifyRuleId }),
-    }
-    await this.deps.repository.putDelegation(initialRecord)
+        const record: DelegationRecord = {
+          id,
+          parentSessionId: req.parentSessionId,
+          harness: req.harness,
+          cwd,
+          status: 'starting',
+          depth,
+          notifyMode,
+          turns: [firstTurn],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          ...(req.groupId === undefined ? {} : { groupId: req.groupId }),
+          ...(req.name === undefined ? {} : { name: req.name }),
+          ...(req.model === undefined ? {} : { model: req.model }),
+          ...(req.extraArgs === undefined ? {} : { extraArgs: [...req.extraArgs] }),
+          ...(req.customCommand === undefined ? {} : { customCommand: [...req.customCommand] }),
+          ...(req.customProtocol === undefined ? {} : { customProtocol: req.customProtocol }),
+          ...(req.resumeSessionId === undefined ? {} : { remoteSessionId: req.resumeSessionId }),
+          ...(binding.notifyRuleId === undefined ? {} : { notifyRuleId: binding.notifyRuleId }),
+        }
+        await this.deps.repository.putDelegation(record)
+        return {
+          initialRecord: record,
+          notifyRuleId: binding.notifyRuleId,
+          createdDedicatedRule: binding.createdDedicatedRule,
+        }
+      },
+    )
 
     try {
       const handle = await this.launchDriverHandle(driver, initialRecord, req.resumeSessionId)
       if (this.disposed) {
-        this.closingIds.add(id)
-        await handle.close().catch(() => {})
-        this.closingIds.delete(id)
+        await this.closeHandleSilently(id, handle)
         throw new Error('DelegationService is disposed')
       }
 
       const latest = await this.withDelegationLock(id, async () => {
-        if (this.disposed) {
-          this.closingIds.add(id)
-          await handle.close().catch(() => {})
-          this.closingIds.delete(id)
-          throw new Error('DelegationService is disposed')
+        const currentAfterLaunch = this.deps.repository.getDelegation(id)
+        if (
+          this.disposed ||
+          currentAfterLaunch === undefined ||
+          currentAfterLaunch.status === 'closed' ||
+          currentAfterLaunch.status === 'cancelled'
+        ) {
+          await this.closeHandleSilently(id, handle)
+          const reason = this.disposed
+            ? 'DelegationService is disposed'
+            : `Delegation "${id}" was ${currentAfterLaunch?.status ?? 'removed'} during startup`
+          throw new Error(reason)
         }
         this.handles.set(id, handle)
 
-        const currentAfterLaunch = this.deps.repository.getDelegation(id) ?? initialRecord
         const remoteSessionId = handle.remoteSessionId ?? currentAfterLaunch.remoteSessionId
         const runningRecord: DelegationRecord = {
           ...currentAfterLaunch,
@@ -427,22 +379,22 @@ export class DelegationService {
         const handle = this.handles.get(id)
         this.handles.delete(id)
         if (handle !== undefined) {
-          this.closingIds.add(id)
-          await handle.close().catch(() => {})
-          this.closingIds.delete(id)
+          await this.closeHandleSilently(id, handle)
         }
         const failIso = new Date(this.clock.now()).toISOString()
         const current = this.deps.repository.getDelegation(id) ?? initialRecord
-        await this.deps.repository.putDelegation({
-          ...current,
-          status: 'failed',
-          turns: this.markLatestOpenTurnFailed(current.turns, failIso, errMsg),
-          lastError: errMsg,
-          updatedAt: failIso,
-        })
+        if (current.status !== 'closed' && current.status !== 'cancelled') {
+          await this.deps.repository.putDelegation({
+            ...current,
+            status: 'failed',
+            turns: markAllOpenTurnsFailed(current.turns, failIso, errMsg),
+            lastError: errMsg,
+            updatedAt: failIso,
+          })
+        }
       })
       if (createdDedicatedRule && notifyRuleId !== undefined) {
-        await this.deps.wakeupService.completeRule(notifyRuleId).catch(() => {})
+        await this.notifications.completeDedicatedRule(notifyRuleId)
       }
       throw error
     }
@@ -460,6 +412,11 @@ export class DelegationService {
       const record = this.deps.repository.getDelegation(req.delegationId)
       if (record === undefined) {
         throw new Error(`Delegation "${req.delegationId}" not found`)
+      }
+      if (record.status === 'starting') {
+        throw new Error(
+          `Delegation "${req.delegationId}" is still starting; wait for spawn to complete before sending messages`,
+        )
       }
       if (record.status === 'closed' || record.status === 'cancelled') {
         throw new Error(
@@ -484,11 +441,19 @@ export class DelegationService {
           )
         }
         handle = await this.launchDriverHandle(driver, record, record.remoteSessionId)
-        if (this.disposed) {
-          this.closingIds.add(record.id)
-          await handle.close().catch(() => {})
-          this.closingIds.delete(record.id)
-          throw new Error('DelegationService is disposed')
+        const afterResume = this.deps.repository.getDelegation(record.id)
+        if (
+          this.disposed ||
+          afterResume === undefined ||
+          afterResume.status === 'closed' ||
+          afterResume.status === 'cancelled'
+        ) {
+          await this.closeHandleSilently(record.id, handle)
+          throw new Error(
+            this.disposed
+              ? 'DelegationService is disposed'
+              : `Delegation "${record.id}" is ${afterResume?.status ?? 'removed'} and cannot accept messages`,
+          )
         }
         this.handles.set(record.id, handle)
         resumed = true
@@ -523,10 +488,18 @@ export class DelegationService {
         const errMsg = error instanceof Error ? error.message : String(error)
         const failIso = new Date(this.clock.now()).toISOString()
         const current = this.deps.repository.getDelegation(record.id) ?? runningRecord
+        const updatedTurns = markTurnIndexFailed(current.turns, nextTurnIndex, failIso, errMsg)
+        const hasRemainingOpenTurn = updatedTurns.some((turn) => turn.settledAt === undefined)
+        const nextStatus: DelegationStatus =
+          current.status === 'closed' || current.status === 'cancelled'
+            ? current.status
+            : hasRemainingOpenTurn
+              ? 'running'
+              : 'idle'
         await this.deps.repository.putDelegation({
           ...current,
-          status: current.status === 'running' ? 'idle' : current.status,
-          turns: this.markLatestOpenTurnFailed(current.turns, failIso, errMsg),
+          status: nextStatus,
+          turns: updatedTurns,
           lastError: errMsg,
           updatedAt: failIso,
         })
@@ -585,23 +558,7 @@ export class DelegationService {
         updatedAt: nowIso,
       }
       await this.deps.repository.putDelegation(updated)
-
-      if (updated.notifyRuleId !== undefined) {
-        if (updated.notifyMode === 'on_turn') {
-          await this.deps.wakeupService.completeRule(updated.notifyRuleId).catch(() => {})
-        } else if (updated.notifyMode === 'on_group_settled' && updated.groupId !== undefined) {
-          const allGroupDone = this.deps.repository
-            .listDelegations()
-            .filter(
-              (r) => r.parentSessionId === updated.parentSessionId && r.groupId === updated.groupId,
-            )
-            .every((r) => r.status === 'closed' || r.status === 'cancelled')
-          if (allGroupDone) {
-            await this.deps.wakeupService.completeRule(updated.notifyRuleId).catch(() => {})
-          }
-        }
-      }
-
+      await this.notifications.completeRuleOnClose(updated)
       return updated
     })
   }
@@ -611,35 +568,22 @@ export class DelegationService {
     if (record === undefined) {
       throw new Error(`Delegation "${delegationId}" not found`)
     }
-    if (record.turns.length === 0) {
-      throw new Error(`Delegation "${delegationId}" has no recorded turns`)
-    }
-    const turn =
-      turnIndex === undefined
-        ? record.turns[record.turns.length - 1]
-        : record.turns.find((t) => t.turnIndex === turnIndex)
-    if (turn === undefined) {
-      throw new Error(`Turn ${turnIndex} not found on delegation "${delegationId}"`)
-    }
-    if (turn.outputFilePath !== undefined) {
-      const content = await this.deps.fs.readFile(turn.outputFilePath)
-      return {
-        delegationId,
-        turnIndex: turn.turnIndex,
-        content,
-        fromFile: true,
-        outputFilePath: turn.outputFilePath,
-      }
-    }
-    return {
-      delegationId,
-      turnIndex: turn.turnIndex,
-      content: turn.outputPreview ?? '',
-      fromFile: false,
-    }
+    return this.outputStore.readOutput(record, turnIndex)
   }
 
   // ---- Internal Driver Lifecycle Wiring ----
+
+  private async closeHandleSilently(
+    delegationId: string,
+    handle: DelegationSessionHandle,
+  ): Promise<void> {
+    this.closingIds.add(delegationId)
+    try {
+      await handle.close().catch(() => {})
+    } finally {
+      this.closingIds.delete(delegationId)
+    }
+  }
 
   private launchDriverHandle(
     driver: DelegationDriver,
@@ -660,16 +604,32 @@ export class DelegationService {
         NOEMA_PARENT_SESSION_ID: record.parentSessionId,
       },
       onSessionId: (remoteSessionId) => {
-        void this.handleSessionIdUpdate(record.id, remoteSessionId)
+        void this.handleSessionIdUpdate(record.id, remoteSessionId).catch((error: unknown) => {
+          this.logger.error(
+            `Delegation "${record.id}" sessionId update failed: ${error instanceof Error ? error.message : String(error)}`,
+          )
+        })
       },
       onTurnSettled: (result) => {
-        void this.handleTurnSettled(record.id, result)
+        void this.handleTurnSettled(record.id, result).catch((error: unknown) => {
+          this.logger.error(
+            `Delegation "${record.id}" turn settlement handling failed: ${error instanceof Error ? error.message : String(error)}`,
+          )
+        })
       },
       onProgress: (summary) => {
-        void this.handleProgress(record.id, summary)
+        void this.handleProgress(record.id, summary).catch((error: unknown) => {
+          this.logger.error(
+            `Delegation "${record.id}" progress handling failed: ${error instanceof Error ? error.message : String(error)}`,
+          )
+        })
       },
       onExit: (code, signal, stderrTail) => {
-        void this.handleProcessExit(record.id, code, signal, stderrTail)
+        void this.handleProcessExit(record.id, code, signal, stderrTail).catch((error: unknown) => {
+          this.logger.error(
+            `Delegation "${record.id}" exit handling failed: ${error instanceof Error ? error.message : String(error)}`,
+          )
+        })
       },
     })
   }
@@ -695,53 +655,25 @@ export class DelegationService {
     result: DelegationTurnResult,
   ): Promise<void> {
     if (this.disposed || this.closingIds.has(delegationId)) return
-    await this.withDelegationLock(delegationId, async () => {
+    const committed = await this.withDelegationLock(delegationId, async () => {
       const current = this.deps.repository.getDelegation(delegationId)
-      if (current === undefined) return
-      if (current.status === 'closed' || current.status === 'cancelled') return
+      if (current === undefined) return undefined
+      if (current.status === 'closed' || current.status === 'cancelled') return undefined
 
       const nowIso = new Date(this.clock.now()).toISOString()
-      const maxPreview = this.config.maxPreviewChars ?? DEFAULT_DELEGATION_PREVIEW_CHARS
-      const { preview, truncated } = truncatePreview(result.text, maxPreview)
-
-      const fifoQueued = result.hasQueuedTurns === true
-      const openIndexes: number[] = []
-      for (let i = 0; i < current.turns.length; i++) {
-        if (current.turns[i]?.settledAt === undefined) {
-          openIndexes.push(i)
-        }
-      }
-      const targetIdx = fifoQueued
-        ? (openIndexes[0] ?? current.turns.length - 1)
-        : (openIndexes[openIndexes.length - 1] ?? current.turns.length - 1)
-      const targetTurnIndex = targetIdx >= 0 ? (current.turns[targetIdx]?.turnIndex ?? 1) : 1
-
-      let outputFilePath: string | undefined
-      if (truncated) {
-        const baseDir =
-          this.config.outputsDir ?? join(dirname(this.deps.fs.defaultScriptsDir()), 'delegations')
-        const candidatePath = join(baseDir, delegationId, `turn-${targetTurnIndex}.txt`)
-        try {
-          await this.deps.fs.writeFile(candidatePath, result.text)
-          outputFilePath = candidatePath
-        } catch (error: unknown) {
-          this.logger.warn(
-            `Failed to persist full delegation output to "${candidatePath}": ${error instanceof Error ? error.message : String(error)}`,
-          )
-        }
-      }
-
-      const updatedTurns = this.settleTurns(current.turns, nowIso, fifoQueued, {
+      const plan = planTurnSettlement(current.turns, result.hasQueuedTurns === true)
+      const { preview, outputFilePath } = await this.outputStore.captureTurnOutput(
+        delegationId,
+        plan.targetTurnIndex,
+        result.text,
+      )
+      const { turns: updatedTurns, nextStatus } = applyTurnSettlement(current.turns, plan, nowIso, {
         ok: result.ok,
         ...(result.aborted === undefined ? {} : { aborted: result.aborted }),
         outputPreview: preview,
         ...(outputFilePath === undefined ? {} : { outputFilePath }),
         ...(result.error === undefined ? {} : { error: result.error }),
       })
-
-      const hasRemainingOpenTurn =
-        fifoQueued && updatedTurns.some((turn) => turn.settledAt === undefined)
-      const nextStatus: DelegationStatus = hasRemainingOpenTurn ? 'running' : 'idle'
 
       const remoteSessionId = result.remoteSessionId ?? current.remoteSessionId
       const { lastError: _prevErr, ...rest } = current
@@ -755,15 +687,21 @@ export class DelegationService {
       }
 
       await this.deps.repository.putDelegation(updated)
-      await this.emitDelegationEvent(updated, result.ok ? 'turn_settled' : 'failed', {
-        turnIndex: targetTurnIndex,
+      const event = this.notifications.buildEvent(updated, result.ok ? 'turn_settled' : 'failed', {
+        turnIndex: plan.targetTurnIndex,
         ok: result.ok,
         ...(result.aborted === undefined ? {} : { aborted: result.aborted }),
         outputPreview: preview,
         ...(outputFilePath === undefined ? {} : { outputFilePath }),
         ...(result.error === undefined ? {} : { error: result.error }),
       })
+      // Enqueue delivery synchronously inside the lock so delivery order strictly matches commit
+      // order, wrapped in an object so `async` does not unwrap/await it while holding the lock.
+      return { delivery: this.notifications.deliver(updated, event, () => this.disposed) }
     })
+    if (committed !== undefined) {
+      await committed.delivery
+    }
   }
 
   private async handleProgress(delegationId: string, summary: string): Promise<void> {
@@ -772,11 +710,12 @@ export class DelegationService {
     if (current === undefined || current.status === 'closed' || current.status === 'cancelled') {
       return
     }
-    await this.emitDelegationEvent(current, 'progress', {
+    const event = this.notifications.buildEvent(current, 'progress', {
       turnIndex:
         current.turns.length > 0 ? current.turns[current.turns.length - 1]?.turnIndex : undefined,
       outputPreview: truncatePreview(summary, MAX_PROMPT_PREVIEW_CHARS).preview,
     })
+    await this.notifications.deliver(current, event, () => this.disposed)
   }
 
   private async handleProcessExit(
@@ -786,16 +725,16 @@ export class DelegationService {
     stderrTail: string,
   ): Promise<void> {
     if (this.disposed || this.closingIds.has(delegationId)) return
-    await this.withDelegationLock(delegationId, async () => {
+    const committed = await this.withDelegationLock(delegationId, async () => {
       this.handles.delete(delegationId)
       const current = this.deps.repository.getDelegation(delegationId)
-      if (current === undefined) return
-      if (current.status === 'closed' || current.status === 'cancelled') return
+      if (current === undefined) return undefined
+      if (current.status === 'closed' || current.status === 'cancelled') return undefined
 
       const nowIso = new Date(this.clock.now()).toISOString()
       const detail = stderrTail.trim()
       const errorMessage = `Subagent process exited unexpectedly (code=${code ?? 'null'}, signal=${signal ?? 'none'})${detail.length > 0 ? `: ${detail}` : ''}`
-      const turns = this.markLatestOpenTurnFailed(current.turns, nowIso, errorMessage)
+      const turns = markAllOpenTurnsFailed(current.turns, nowIso, errorMessage)
       const updated: DelegationRecord = {
         ...current,
         status: 'failed',
@@ -804,174 +743,24 @@ export class DelegationService {
         updatedAt: nowIso,
       }
       await this.deps.repository.putDelegation(updated)
-      await this.emitDelegationEvent(updated, 'exited', {
+      const event = this.notifications.buildEvent(updated, 'exited', {
         turnIndex: turns.length > 0 ? turns[turns.length - 1]?.turnIndex : undefined,
         ok: false,
         error: errorMessage,
       })
+      return { delivery: this.notifications.deliver(updated, event, () => this.disposed) }
     })
-  }
-
-  private async emitDelegationEvent(
-    record: DelegationRecord,
-    type: 'turn_settled' | 'failed' | 'exited' | 'progress',
-    details: {
-      readonly turnIndex?: number | undefined
-      readonly ok?: boolean | undefined
-      readonly aborted?: boolean | undefined
-      readonly outputPreview?: string | undefined
-      readonly outputFilePath?: string | undefined
-      readonly error?: string | undefined
-    },
-  ): Promise<void> {
-    const groupSummary =
-      record.groupId === undefined
-        ? undefined
-        : computeGroupSummary(
-            this.deps.repository.listDelegations(),
-            record.parentSessionId,
-            record.groupId,
-          )
-
-    const payload: DelegationEventPayload = {
-      delegationId: record.id,
-      parentSessionId: record.parentSessionId,
-      harness: record.harness,
-      status: record.status,
-      ...(record.groupId === undefined ? {} : { groupId: record.groupId }),
-      ...(record.name === undefined ? {} : { name: record.name }),
-      ...(details.turnIndex === undefined ? {} : { turnIndex: details.turnIndex }),
-      ...(details.ok === undefined ? {} : { ok: details.ok }),
-      ...(details.aborted === undefined ? {} : { aborted: details.aborted }),
-      ...(details.outputPreview === undefined ? {} : { outputPreview: details.outputPreview }),
-      ...(details.outputFilePath === undefined ? {} : { outputFilePath: details.outputFilePath }),
-      ...(details.error === undefined ? {} : { error: details.error }),
-      ...(groupSummary === undefined ? {} : { groupSummary }),
+    if (committed !== undefined) {
+      await committed.delivery
     }
-
-    await this.deps.wakeupService.ingestContextEvent({
-      source: `delegation:${record.id}`,
-      type,
-      payload,
-    })
-  }
-
-  private settleTurns(
-    turns: readonly DelegationTurnRecord[],
-    settledAt: string,
-    fifoQueued: boolean,
-    outcome: {
-      readonly ok: boolean
-      readonly aborted?: boolean
-      readonly outputPreview: string
-      readonly outputFilePath?: string
-      readonly error?: string
-    },
-  ): DelegationTurnRecord[] {
-    if (turns.length === 0) {
-      return [
-        {
-          turnIndex: 1,
-          sentAt: settledAt,
-          promptPreview: '',
-          settledAt,
-          ok: outcome.ok,
-          outputPreview: outcome.outputPreview,
-          ...(outcome.aborted === undefined ? {} : { aborted: outcome.aborted }),
-          ...(outcome.outputFilePath === undefined
-            ? {}
-            : { outputFilePath: outcome.outputFilePath }),
-          ...(outcome.error === undefined ? {} : { error: outcome.error }),
-        },
-      ]
-    }
-
-    const openIndexes: number[] = []
-    for (let i = 0; i < turns.length; i++) {
-      if (turns[i]?.settledAt === undefined) {
-        openIndexes.push(i)
-      }
-    }
-
-    const next = [...turns]
-    if (fifoQueued && openIndexes.length > 0) {
-      const targetIdx = openIndexes[0] as number
-      const target = next[targetIdx]
-      if (target !== undefined) {
-        next[targetIdx] = {
-          ...target,
-          settledAt,
-          ok: outcome.ok,
-          outputPreview: outcome.outputPreview,
-          ...(outcome.aborted === undefined ? {} : { aborted: outcome.aborted }),
-          ...(outcome.outputFilePath === undefined
-            ? {}
-            : { outputFilePath: outcome.outputFilePath }),
-          ...(outcome.error === undefined ? {} : { error: outcome.error }),
-        }
-      }
-      return next
-    }
-
-    // Whole-drain settlement (Pi / DSH / final queued turn): coalesce any earlier open turns
-    // and attach the authoritative output to the latest open turn (or final turn).
-    const finalIdx = openIndexes[openIndexes.length - 1] ?? next.length - 1
-    for (const idx of openIndexes) {
-      if (idx === finalIdx) continue
-      const earlier = next[idx]
-      if (earlier !== undefined) {
-        next[idx] = {
-          ...earlier,
-          settledAt,
-          ok: outcome.ok,
-          outputPreview: '(coalesced into subsequent settled turn)',
-        }
-      }
-    }
-    const last = next[finalIdx]
-    if (last !== undefined) {
-      next[finalIdx] = {
-        ...last,
-        settledAt,
-        ok: outcome.ok,
-        outputPreview: outcome.outputPreview,
-        ...(outcome.aborted === undefined ? {} : { aborted: outcome.aborted }),
-        ...(outcome.outputFilePath === undefined ? {} : { outputFilePath: outcome.outputFilePath }),
-        ...(outcome.error === undefined ? {} : { error: outcome.error }),
-      }
-    }
-    return next
-  }
-
-  private markLatestOpenTurnFailed(
-    turns: readonly DelegationTurnRecord[],
-    settledAt: string,
-    error: string,
-  ): DelegationTurnRecord[] {
-    if (turns.length === 0) return [...turns]
-    const lastIdx = turns.length - 1
-    const last = turns[lastIdx]
-    if (last === undefined || last.settledAt !== undefined) return [...turns]
-    return [
-      ...turns.slice(0, lastIdx),
-      {
-        ...last,
-        settledAt,
-        ok: false,
-        error,
-      },
-    ]
   }
 
   private withDelegationLock<T>(delegationId: string, fn: () => Promise<T>): Promise<T> {
-    const prev = this.mutations.get(delegationId) ?? Promise.resolve()
-    const run = prev.then(fn, fn)
-    const tracked = run.finally(() => {
-      if (this.mutations.get(delegationId) === tracked) {
-        this.mutations.delete(delegationId)
-      }
-    })
-    this.mutations.set(delegationId, tracked)
-    return run
+    const existing = this.deps.repository.getDelegation(delegationId)
+    const lockKey =
+      existing?.groupId !== undefined
+        ? groupCoordinationKey(existing.parentSessionId, existing.groupId)
+        : `delegation:${delegationId}`
+    return this.mutations.enqueue(lockKey, fn)
   }
 }

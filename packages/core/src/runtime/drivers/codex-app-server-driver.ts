@@ -1,27 +1,35 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { DelegationSendMode } from '../domain/types.js'
+import type { DelegationSendMode } from '../../domain/types.js'
 import type {
   DelegationDriver,
   DelegationDriverSpawnRequest,
   DelegationSessionHandle,
   DelegationTurnResult,
-} from '../services/delegation-ports.js'
-import { LfLineSplitter } from './jsonl-stream-parser.js'
+} from '../../services/delegation-ports.js'
+import { StdioChildSession } from '../stdio/child-session.js'
+import { JsonlTransport } from '../stdio/jsonl-transport.js'
+import { PendingRequests } from '../stdio/pending-requests.js'
 
-const MAX_STDERR_TAIL_BYTES = 4_096
 const DEFAULT_REQUEST_TIMEOUT_MS = 20_000
 const DEFAULT_CLOSE_GRACE_MS = 3_000
 
 function readPackageVersion(): string {
   try {
-    const dir = dirname(fileURLToPath(import.meta.url))
-    const raw = readFileSync(join(dir, '..', '..', 'package.json'), 'utf8')
-    const pkg = JSON.parse(raw) as { version?: unknown }
-    if (typeof pkg.version === 'string' && pkg.version.length > 0) {
-      return pkg.version
+    let dir = dirname(fileURLToPath(import.meta.url))
+    for (let depth = 0; depth < 8; depth++) {
+      const candidate = join(dir, 'package.json')
+      if (existsSync(candidate)) {
+        const pkg = JSON.parse(readFileSync(candidate, 'utf8')) as { version?: unknown }
+        if (typeof pkg.version === 'string' && pkg.version.length > 0) {
+          return pkg.version
+        }
+        break
+      }
+      const parent = dirname(dir)
+      if (parent === dir) break
+      dir = parent
     }
   } catch {
     // Fall back when package.json is unavailable in bundled or synthetic environments.
@@ -69,16 +77,6 @@ interface ActiveTurnState {
   readonly early: Array<readonly [string, CodexNotification]>
 }
 
-interface PendingRpcCall {
-  readonly finish: (result?: CodexRpcResult, error?: Error) => void
-}
-
-function appendTail(existing: string, chunk: string): string {
-  const combined = existing + chunk
-  if (combined.length <= MAX_STDERR_TAIL_BYTES) return combined
-  return combined.slice(combined.length - MAX_STDERR_TAIL_BYTES)
-}
-
 function buildUnattendedServerReply(id: number | string, method: string): Record<string, unknown> {
   switch (method) {
     case 'item/commandExecution/requestApproval':
@@ -94,31 +92,6 @@ function buildUnattendedServerReply(id: number | string, method: string): Record
         id,
         error: { code: -32601, message: `Unsupported unattended request: ${method}` },
       }
-  }
-}
-
-async function forceTerminateChild(
-  child: ChildProcessWithoutNullStreams,
-  exitPromise: Promise<unknown>,
-  graceMs = 1_500,
-): Promise<void> {
-  try {
-    child.kill('SIGTERM')
-  } catch {
-    // Process may already have exited.
-  }
-  const hardTimer = setTimeout(() => {
-    try {
-      child.kill('SIGKILL')
-    } catch {
-      // Ignore.
-    }
-  }, graceMs)
-  hardTimer.unref?.()
-  try {
-    await exitPromise.catch(() => {})
-  } finally {
-    clearTimeout(hardTimer)
   }
 }
 
@@ -139,75 +112,55 @@ export class CodexAppServerDriver implements DelegationDriver {
     if (bin === undefined || bin.length === 0) {
       throw new Error('CodexAppServerDriver command must contain an executable')
     }
-    const args: string[] = [...baseCmd.slice(1)]
-    if (request.extraArgs !== undefined && request.extraArgs.length > 0) {
-      args.push(...request.extraArgs)
-    }
-
-    const child = spawn(bin, args, {
-      cwd: request.cwd,
-      env: { ...process.env, ...(request.env ?? {}) },
-      stdio: ['pipe', 'pipe', 'pipe'],
-    })
-    child.stdin.on('error', () => {
-      // Prevent unhandled EPIPE if the child exits mid-write.
-    })
+    const args: string[] = [...baseCmd.slice(1), ...(request.extraArgs ?? [])]
 
     const requestTimeoutMs = this.options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
     const closeGraceMs = this.options.closeGraceMs ?? DEFAULT_CLOSE_GRACE_MS
 
-    let stderrTail = ''
-    let closed = false
     let ready = false
     let sequence = 0
     let threadId = ''
-    const pending = new Map<number, PendingRpcCall>()
+    const pending = new PendingRequests<number, CodexRpcResult>()
     const queue: string[] = []
     let active: ActiveTurnState | undefined
 
-    const rejectAllPending = (reason: string) => {
-      for (const entry of [...pending.values()]) {
-        entry.finish(undefined, new Error(reason))
-      }
-    }
-
-    const write = (message: Record<string, unknown>) => {
-      if (closed || !child.stdin.writable || child.killed) {
-        throw new Error('Codex app-server is closed')
-      }
-      child.stdin.write(`${JSON.stringify(message)}\n`)
-    }
-
-    const call = (method: string, params: Record<string, unknown>) =>
-      new Promise<CodexRpcResult>((resolve, reject) => {
-        const id = ++sequence
-        const finish = (result?: CodexRpcResult, error?: Error) => {
-          clearTimeout(timer)
-          pending.delete(id)
-          if (error !== undefined) reject(error)
-          else resolve(result ?? {})
+    let transport!: JsonlTransport
+    const session = new StdioChildSession({
+      bin,
+      args,
+      cwd: request.cwd,
+      env: { ...process.env, ...(request.env ?? {}) },
+      onStdoutChunk: (chunk) => transport.push(chunk),
+      onExit: ({ code, signal, stderrTail, expectedClose }) => {
+        transport.flush()
+        queue.length = 0
+        active = undefined
+        pending.rejectAll(
+          `Codex app-server exited (code=${code ?? 'null'}, signal=${signal ?? 'none'})${stderrTail.trim() ? `: ${stderrTail.trim()}` : ''}`,
+        )
+        if (ready && !expectedClose) {
+          request.onExit(code, signal, stderrTail)
         }
-        const timer = setTimeout(() => {
-          finish(undefined, new Error(`Codex "${method}" timed out after ${requestTimeoutMs}ms`))
+      },
+    })
+
+    const call = (method: string, params: Record<string, unknown>): Promise<CodexRpcResult> => {
+      const id = ++sequence
+      return pending.register(
+        id,
+        method,
+        {
+          timeoutMs: requestTimeoutMs,
+          timeoutMessage: `Codex "${method}" timed out after ${requestTimeoutMs}ms`,
           // A timed-out control call (especially turn/start) leaves protocol state uncertain.
-          try {
-            child.kill('SIGKILL')
-          } catch {
-            // Ignore.
-          }
-        }, requestTimeoutMs)
-        timer.unref?.()
-
-        pending.set(id, { finish })
-        try {
-          write({ jsonrpc: '2.0', id, method, params })
-        } catch (error: unknown) {
-          finish(undefined, error instanceof Error ? error : new Error(String(error)))
-        }
-      })
+          onTimeout: () => session.kill('SIGKILL'),
+        },
+        () => transport.send({ jsonrpc: '2.0', id, method, params }),
+      )
+    }
 
     const drainNextQueued = () => {
-      if (closed || active !== undefined) return
+      if (session.closed || active !== undefined) return
       const next = queue.shift()
       if (next === undefined) return
       void startTurn(next).catch((error: unknown) => {
@@ -221,7 +174,7 @@ export class CodexAppServerDriver implements DelegationDriver {
 
     const settle = (result: DelegationTurnResult) => {
       active = undefined
-      if (closed) return
+      if (session.closed) return
       const hasQueuedTurns = queue.length > 0
       request.onTurnSettled({
         ...result,
@@ -283,139 +236,54 @@ export class CodexAppServerDriver implements DelegationDriver {
         if (!turn?.id) {
           throw new Error('Codex turn/start returned no turn ID')
         }
-        if (active !== turnState || closed) return
+        if (active !== turnState || session.closed) return
         turnState.id = turn.id
         for (const [method, params] of turnState.early.splice(0)) {
-          if (active !== turnState || closed) break
+          if (active !== turnState || session.closed) break
           notify(method, params)
         }
       } catch (error: unknown) {
         if (active === turnState) {
           active = undefined
         }
-        // Drain any follow-ups queued while turn/start was in flight so they are never stranded.
-        if (!closed && queue.length > 0) {
-          queueMicrotask(() => drainNextQueued())
-        }
         throw error
       }
     }
 
-    const splitter = new LfLineSplitter((line) => {
-      if (closed) return
-      let msg: {
+    transport = new JsonlTransport(session, 'Codex app-server', (raw) => {
+      if (session.closed) return
+      const msg = raw as {
         id?: number | string
         method?: string
         params?: CodexNotification
         result?: CodexRpcResult
         error?: { message?: string }
       }
-      try {
-        const parsed = JSON.parse(line)
-        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return
-        msg = parsed
-      } catch {
-        return
-      }
-
       if (typeof msg.method === 'string') {
         if (msg.id != null) {
-          try {
-            if (child.stdin.writable) {
-              write(buildUnattendedServerReply(msg.id, msg.method))
-            }
-          } catch {
-            // Ignore write failures while shutting down.
-          }
+          transport.trySend(buildUnattendedServerReply(msg.id, msg.method))
         } else if (msg.params !== undefined) {
           notify(msg.method, msg.params)
         }
       } else if (typeof msg.id === 'number') {
-        pending
-          .get(msg.id)
-          ?.finish(
-            msg.result,
-            msg.error ? new Error(msg.error.message ?? 'Codex RPC error') : undefined,
-          )
-      }
-    })
-
-    child.stdout.on('data', (chunk: Buffer) => splitter.push(chunk))
-    child.stderr.setEncoding('utf8')
-    child.stderr.on('data', (chunk: string) => {
-      stderrTail = appendTail(stderrTail, chunk)
-    })
-
-    const exitPromise = new Promise<void>((resolve) => {
-      let settled = false
-      const finish = (code: number | null, signal: string | null) => {
-        if (settled) return
-        settled = true
-        splitter.flush()
-        const unexpected = ready && !closed
-        closed = true
-        queue.length = 0
-        active = undefined
-        rejectAllPending(
-          `Codex app-server exited (code=${code ?? 'null'}, signal=${signal ?? 'none'})${stderrTail.trim() ? `: ${stderrTail.trim()}` : ''}`,
-        )
-        if (unexpected) {
-          request.onExit(code, signal, stderrTail)
+        if (msg.error !== undefined) {
+          pending.reject(msg.id, new Error(msg.error.message ?? 'Codex RPC error'))
+        } else {
+          pending.resolve(msg.id, msg.result ?? {})
         }
-        resolve()
       }
-      child.on('error', (error: Error) => {
-        stderrTail = appendTail(stderrTail, `\n${error.message}`)
-        finish(null, null)
-      })
-      child.on('close', (code, signal) => finish(code, signal))
     })
-
-    const close = async () => {
-      if (closed) return exitPromise
-      closed = true
-      queue.length = 0
-      active = undefined
-      rejectAllPending('Codex app-server closed')
-      try {
-        child.stdin.end()
-      } catch {
-        // Ignore already-closed stdin.
-      }
-      const termTimer = setTimeout(() => {
-        try {
-          child.kill('SIGTERM')
-        } catch {
-          // Ignore.
-        }
-        const hardTimer = setTimeout(() => {
-          try {
-            child.kill('SIGKILL')
-          } catch {
-            // Ignore.
-          }
-        }, 1_000)
-        hardTimer.unref?.()
-      }, closeGraceMs)
-      termTimer.unref?.()
-      await exitPromise
-      clearTimeout(termTimer)
-    }
 
     try {
       await call('initialize', {
         clientInfo: { name: 'noema_harness', version: CLIENT_VERSION },
       })
-      write({ jsonrpc: '2.0', method: 'initialized' })
+      transport.send({ jsonrpc: '2.0', method: 'initialized' })
 
       const threadMethod = request.resumeSessionId ? 'thread/resume' : 'thread/start'
       const threadParams: Record<string, unknown> = { cwd: request.cwd }
-      if (request.resumeSessionId !== undefined) {
-        threadParams.threadId = request.resumeSessionId
-      }
-      if (request.model !== undefined) {
-        threadParams.model = request.model
-      }
+      if (request.resumeSessionId !== undefined) threadParams.threadId = request.resumeSessionId
+      if (request.model !== undefined) threadParams.model = request.model
 
       const { thread } = await call(threadMethod, threadParams)
       if (!thread?.id || (request.resumeSessionId && thread.id !== request.resumeSessionId)) {
@@ -425,9 +293,8 @@ export class CodexAppServerDriver implements DelegationDriver {
       request.onSessionId(threadId)
       ready = true
     } catch (error: unknown) {
-      closed = true
-      rejectAllPending('Codex app-server handshake failed')
-      await forceTerminateChild(child, exitPromise)
+      pending.rejectAll('Codex app-server handshake failed')
+      await session.forceTerminate()
       throw error
     }
 
@@ -436,9 +303,16 @@ export class CodexAppServerDriver implements DelegationDriver {
         return threadId
       },
       async send(text: string, mode: DelegationSendMode = 'prompt'): Promise<void> {
-        if (closed) throw new Error('Codex app-server is closed')
+        if (session.closed) throw new Error('Codex app-server is closed')
         if (active === undefined) {
-          return startTurn(text)
+          try {
+            return await startTurn(text)
+          } catch (error: unknown) {
+            if (!session.closed && queue.length > 0) {
+              queueMicrotask(() => drainNextQueued())
+            }
+            throw error
+          }
         }
         if (mode === 'steer' && active.id !== undefined && queue.length === 0) {
           await call('turn/steer', {
@@ -451,10 +325,17 @@ export class CodexAppServerDriver implements DelegationDriver {
         queue.push(text)
       },
       async abort(): Promise<void> {
-        if (closed || active?.id === undefined) return
+        if (session.closed || active?.id === undefined) return
         await call('turn/interrupt', { threadId, turnId: active.id })
       },
-      close,
+      async close(): Promise<void> {
+        if (session.closed) return
+        queue.length = 0
+        active = undefined
+        session.markClosing()
+        pending.rejectAll('Codex app-server closed')
+        await session.gracefulClose(closeGraceMs)
+      },
     }
   }
 }
