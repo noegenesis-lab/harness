@@ -44,6 +44,10 @@ resolver = "nodejs"
 path = "packages/agy"
 resolver = "nodejs"
 
+[packages."@noegenesis/harness-codex"]
+path = "packages/codex"
+resolver = "nodejs"
+
 [resolver.nodejs.pre-check]
 type = "http"
 url = "https://registry.npmjs.org/{{ package.name }}/{{ package.version }}"

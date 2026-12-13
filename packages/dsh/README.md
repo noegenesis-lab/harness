@@ -17,7 +17,7 @@ Unlike traditional event-driven setups where every incoming message interrupts y
   - **Streaming foreground CLIs** (such as `qq-cli event watch --continuous`, `lark-cli event consume`, `fswatch`, or `tail -f`) via managed `ndjson` / `line` stream sources with optional `batchWindowMs` event coalescing and graceful `SIGINT` shutdown.
 - **Lazy context materialization**: Separate lightweight trigger checks from heavyweight context extraction (for example, scan email envelopes first and read full email bodies only when a rule decides to wake up).
 - **Persistent across restarts**: Rules, script metadata, stream sources, delegations, per-rule JSON state (cursors, checkpoints, debounce timers), and staged context persist in DSH storage and resume automatically after restarts. Sleeping or unloaded sessions are restored automatically when a followup fires.
-- **Cross-harness multi-turn delegation**: Delegate asynchronous multi-turn work from DSH to `agy` (`agy acp --stdio`), `pi` (`pi --mode rpc`), `dsh` (`dsh --profile headless --patch`), or any `custom` CLI (`jsonl`/`oneshot`). Child settlements arrive as `ContextEvent`s (`source: "delegation:<id>"`), routed through built-in zero-subprocess `delegation_notify` rules (`on_turn`, `on_group_settled`) or custom `manual` scripts—preserving attention inversion.
+- **Cross-harness multi-turn delegation**: Delegate asynchronous multi-turn work from DSH to `agy` (`agy acp --stdio`), `pi` (`pi --mode rpc`), `dsh` (`dsh --profile headless --patch`), `codex` (`codex app-server`), or any `custom` CLI (`jsonl`/`oneshot`). Child settlements arrive as `ContextEvent`s (`source: "delegation:<id>"`), routed through built-in zero-subprocess `delegation_notify` rules (`on_turn`, `on_group_settled`) or custom `manual` scripts—preserving attention inversion.
 - **Maximum agent freedom**: No restrictive DSL and no mandatory throttling walls. Limits such as cooldowns, hourly budgets, TTLs, and consecutive-error pauses are strictly opt-in.
 
 ## Installation
@@ -60,7 +60,7 @@ The plugin registers nine tools for your agent:
 | `wakeup_rule_list` | List all persistent rules or inspect a single rule's state, staged context count, and latest evaluation summary. |
 | `wakeup_rule_control` | Pause, resume, delete, or manually evaluate a rule (`run_now`). |
 | `wakeup_rule_test` | Dry-run a rule and its lazy context scripts against live data or sample events without modifying persisted state or waking any session. |
-| `delegate_spawn` | Spawn a persistent, asynchronous multi-turn subagent on `pi`, `agy`, `dsh`, or `custom` (`jsonl`/`oneshot`), optionally binding an `on_turn` or `on_group_settled` notification rule (`manual` emits events only). |
+| `delegate_spawn` | Spawn a persistent, asynchronous multi-turn subagent on `pi`, `agy`, `dsh`, `codex`, or `custom` (`jsonl`/`oneshot`), optionally binding an `on_turn` or `on_group_settled` notification rule (`manual` emits events only). |
 | `delegate_send` | Send a follow-up prompt or steering message to an existing delegation (automatically cold-resumes idle sessions via `remoteSessionId` after host restarts). |
 | `delegate_manage` | List/inspect delegations, read spilled full turn outputs (`read_output`), `abort` an active turn without closing the session, or `close`/`cancel` and clean up auto-bound rules. |
 

@@ -17,7 +17,7 @@
   - **前台流式 CLI**（如 `qq-cli event watch --continuous`、`lark-cli event consume`、`fswatch`、`tail -f` 等）：支持通用托管流源（`ndjson` / `line` 解析）、可选 `batchWindowMs` 高频事件合批、断线退避重启与卸载 `SIGINT` 优雅退出。
 - **延迟物化与上下文合并**：支持将轻量的「触发判定」与较重的「上下文抓取」拆分复用（例如先用 `himalaya` 查信封列表，仅在决定唤醒时再拉取命中邮件的正文），唤醒时自动合并此前暂存的上下文。
 - **跨重启持久化与休眠恢复**：规则、脚本索引、流源、委派记录、脚本自持状态（游标、checkpoint、防抖时间戳）与暂存上下文均持久化保存；重启后自动续跑，触发唤醒时自动恢复已休眠/卸载的目标 Session（也支持路由到指定 Session 或新建 Session）。
-- **跨 Harness 多轮双向子 Agent 委派**：可从 DSH 异步调度 `agy`（`agy acp --stdio`）、`pi`（`pi --mode rpc`）、`dsh`（`dsh --profile headless --patch`）或任意 `custom` CLI（`jsonl` / `oneshot`）。子端每轮收敛、失败或退出统一转为 `ContextEvent`（`source: "delegation:<id>"`），经内置零子进程规则（`on_turn` / `on_group_settled`）或自定义 `manual` 脚本路由，严守注意力控制权反转。
+- **跨 Harness 多轮双向子 Agent 委派**：可从 DSH 异步调度 `agy`（`agy acp --stdio`）、`pi`（`pi --mode rpc`）、`dsh`（`dsh --profile headless --patch`）、`codex`（`codex app-server`）或任意 `custom` CLI（`jsonl` / `oneshot`）。子端每轮收敛、失败或退出统一转为 `ContextEvent`（`source: "delegation:<id>"`），经内置零子进程规则（`on_turn` / `on_group_settled`）或自定义 `manual` 脚本路由，严守注意力控制权反转。
 - **最大自由度**：不自造受限 DSL，不默认施加硬性冷却或唤醒配额限制；冷却、小时预算、TTL 与连续错误自动暂停均作为可选配置按需开启。
 
 ## 安装
@@ -60,7 +60,7 @@
 | `wakeup_rule_list` | 查看全部持久化规则，或查询单条规则的当前状态、暂存上下文条数与最近一次评估摘要。 |
 | `wakeup_rule_control` | 暂停、恢复、删除规则，或立即手动触发一次评估（`run_now`）。 |
 | `wakeup_rule_test` | **Dry-run 试跑**：真实执行规则脚本与延迟上下文脚本并返回决策与消息预览，但不改写持久化状态、不唤醒任何会话。 |
-| `delegate_spawn` | 在 `pi`、`agy`、`dsh` 或 `custom` 上异步启动持久化多轮子 Agent，支持 `on_turn`（每轮唤醒）、`on_group_settled`（同组聚合后一次性唤醒）或 `manual`（仅发事件）。 |
+| `delegate_spawn` | 在 `pi`、`agy`、`dsh`、`codex` 或 `custom` 上异步启动持久化多轮子 Agent，支持 `on_turn`（每轮唤醒）、`on_group_settled`（同组聚合后一次性唤醒）或 `manual`（仅发事件）。 |
 | `delegate_send` | 向已有委派发送后续追问或 `steer` 指令实现多轮交互（宿主重启后若保留了 `remoteSessionId` 则自动冷恢复续聊）。 |
 | `delegate_manage` | 列出/查看委派状态、读取落盘的完整长输出（`read_output`）、`abort` 中止当前轮但保留会话，或 `close`/`cancel` 结案并自动停用专属通知规则。 |
 

@@ -32,7 +32,7 @@ export default createPiWakeupExtension({
 - **`followup`**: Materializes lazy context scripts, flushes staged context, and calls `pi.sendUserMessage(text, { deliverAs: 'followUp' })`.
 - **`steer`**: Same context assembly, delivered via `pi.sendUserMessage(text, { deliverAs: 'steer' })`.
 - **`turn_end` & Cleanup**: Hooks into Pi's `agent_end` lifecycle event and gracefully shuts down timers, managed CLI streams (`SIGINT`), and active delegated subagents on `session_shutdown`.
-- **Cross-harness Delegation**: Because Pi extensions run inside a single interactive session, `delegate_*` launches isolated bidirectional stdio workers for `pi` (`pi --mode rpc`), `agy` (`agy acp --stdio`), `dsh` (`dsh --profile headless --patch`), or `custom` CLIs, feeding settlements back into Pi's rule engine as `ContextEvent`s.
+- **Cross-harness Delegation**: Because Pi extensions run inside a single interactive session, `delegate_*` launches isolated bidirectional stdio workers for `pi` (`pi --mode rpc`), `agy` (`agy acp --stdio`), `dsh` (`dsh --profile headless --patch`), `codex` (`codex app-server`), or `custom` CLIs, feeding settlements back into Pi's rule engine as `ContextEvent`s.
 
 ## Agent Tools
 
@@ -44,6 +44,6 @@ Registers nine tools on Pi:
 - `wakeup_rule_list` — inspect rules, state, staged context count, and latest evaluation
 - `wakeup_rule_control` — pause, resume, delete, or run a rule immediately
 - `wakeup_rule_test` — dry-run a rule and preview the composed message without mutating state or waking Pi
-- `delegate_spawn` — spawn a persistent multi-turn subagent on `pi`, `agy`, `dsh`, or `custom` (`on_turn`, `on_group_settled`, or `manual` notification)
+- `delegate_spawn` — spawn a persistent multi-turn subagent on `pi`, `agy`, `dsh`, `codex`, or `custom` (`on_turn`, `on_group_settled`, or `manual` notification)
 - `delegate_send` — send follow-up prompts or steering messages to an existing delegation (cold-resuming via `remoteSessionId` when needed)
 - `delegate_manage` — list/get delegations, read full spilled outputs (`read_output`), `abort` an active turn, or `close`/`cancel` a delegation

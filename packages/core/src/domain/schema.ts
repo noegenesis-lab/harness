@@ -25,6 +25,7 @@ import type {
   TriggerKind,
   WakeupAction,
 } from './types.js'
+import { DELEGATION_HARNESSES } from './types.js'
 
 export interface SchemaValidator<T> {
   parse(value: unknown): T
@@ -458,7 +459,6 @@ export function parseStagedContextRecord(value: unknown): StagedContextRecord {
   }
 }
 
-const DELEGATION_HARNESSES = new Set<DelegationHarness>(['pi', 'agy', 'dsh', 'custom'])
 const DELEGATION_STATUSES = new Set<DelegationStatus>([
   'starting',
   'running',
@@ -516,9 +516,9 @@ export function parseDelegationRecord(value: unknown): DelegationRecord {
   const parentSessionId = asNonEmptyString(obj.parentSessionId, 'DelegationRecord.parentSessionId')
   if (
     typeof obj.harness !== 'string' ||
-    !DELEGATION_HARNESSES.has(obj.harness as DelegationHarness)
+    !DELEGATION_HARNESSES.includes(obj.harness as DelegationHarness)
   ) {
-    throw new Error("DelegationRecord.harness must be 'pi', 'agy', 'dsh', or 'custom'")
+    throw new Error(`DelegationRecord.harness must be one of: ${DELEGATION_HARNESSES.join(', ')}`)
   }
   const name = asOptionalString(obj.name, 'DelegationRecord.name')
   const cwd = asNonEmptyString(obj.cwd, 'DelegationRecord.cwd')

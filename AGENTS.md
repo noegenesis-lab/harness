@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`noema-harness` 是多宿主自主持久化唤醒插件套件（pnpm Monorepo）：让智能体在 DeepSeek Harness (`@noegenesis/harness-dsh`)、Pi Coding Agent (`@noegenesis/harness-pi`)、Google Antigravity (`@noegenesis/harness-agy`) 等宿主中通过可复用、可持久化的脚本自主决定何时触发 Followup 以及注入哪些上下文，实现持续自主工作。
+`noema-harness` 是多宿主自主持久化唤醒插件套件（pnpm Monorepo）：让智能体在 DeepSeek Harness (`@noegenesis/harness-dsh`)、Pi Coding Agent (`@noegenesis/harness-pi`)、Google Antigravity (`@noegenesis/harness-agy`)、Codex CLI (`@noegenesis/harness-codex`) 等宿主中通过可复用、可持久化的脚本自主决定何时触发 Followup 以及注入哪些上下文，实现持续自主工作。
 
 ## 主题导航
 
@@ -11,7 +11,7 @@
 | 待定设计权衡（001） | [.agents/proposals/001-design-decisions.md](.agents/proposals/001-design-decisions.md) | 脚本作用域、推送通道、可选护栏与多 Session 路由方案权衡 |
 | 跨 Harness 委派提案（002） | [.agents/proposals/002-cross-harness-delegation.md](.agents/proposals/002-cross-harness-delegation.md) | 跨 Harness 多轮子 Agent 委派架构、stdio 双向 Driver 与工具面提案 |
 | DSH 宿主 API 核对记录 | [.agents/evidence/dsh-host-api.md](.agents/evidence/dsh-host-api.md) | 本机 DSH 安装包实测核对的 Agent、Schedule、Storage 与 Bundle 事实 |
-| 跨 Harness 运行时核对记录 | [.agents/evidence/cross-harness-runtime.md](.agents/evidence/cross-harness-runtime.md) | 本机 `pi --mode rpc`、`agy` 与 `dsh` headless/Cordis 协议实测记录 |
+| 跨 Harness 运行时核对记录 | [.agents/evidence/cross-harness-runtime.md](.agents/evidence/cross-harness-runtime.md) | 本机 `pi --mode rpc`、`agy`、`dsh` 与 `codex app-server` 协议实测记录 |
 | 待办事项 | [.agents/todos/](.agents/todos/) | 各专题当前未完成项、阻塞点与下一步 |
 
 ## 全仓硬规则

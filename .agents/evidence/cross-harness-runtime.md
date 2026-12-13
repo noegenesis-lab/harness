@@ -1,6 +1,6 @@
 # 跨 Harness 运行时与协议核对记录
 
-本文件记录从本机已安装的三大 Harness（`pi`、`agy`、`dsh`）CLI 与包源码中核对的双向交互协议、会话续聊机制与限制，作为跨 Harness 委派设计的上游事实依据。
+本文件记录从本机已安装的 Harness（`pi`、`agy`、`dsh`、`codex`）CLI 与包源码中核对的双向交互协议、会话续聊机制与限制，作为跨 Harness 委派与宿主适配设计的上游事实依据。
 
 ## 核对环境与来源
 
@@ -10,6 +10,8 @@
   - 核对来源：`agy --help`、`agy acp --help`、内建 `conversations` skill
 - **DeepSeek Harness (`dsh`)**：`/Users/fu050409/.bun/bin/dsh`
   - 核对源码：`@deepseek-ai/dsh-headless`（`README.md`、`cordis.patch.yml`、`lib/index.js`、`lib/startup.js`）、`@deepseek-ai/dsh-agent`（`README.md`）、`@deepseek-ai/dsh-subagent`（`README.md`）、`@deepseek-ai/dsh`（`lib/profile-boot-*.js`）
+- **OpenAI Codex CLI (`codex`)**：`0.177.3`（使用隔离 `CODEX_HOME` 与本地模拟 Responses 服务实测）
+  - 核对来源：`codex app-server` stdio RPC 实测、stdio MCP 握手与 `tools/call` 实测、`codex queue --help` 及实测入队、`UserPromptSubmit` / `Stop` Hook 协议核对
 
 ---
 
@@ -68,8 +70,34 @@
 
 ---
 
+### 4. OpenAI Codex CLI (`codex app-server` & 宿主接入)
+
+- **作为被委派子端（`codex app-server` stdio JSON-RPC 2.0）**：
+  - **握手与线程生命周期**：发送 `initialize`（`{ clientInfo: { name, version } }`）与通知 `initialized` 后，通过 `thread/start`（`{ cwd, model? }`）新建线程并返回 `{ thread: { id } }`；进程重启后只要共享同一 `CODEX_HOME`，可通过 `thread/resume`（`{ threadId, cwd, model? }`）冷恢复同一线程 ID 并继续多轮交互。
+  - **轮次控制命令**：
+    - `turn/start`：`{ threadId, input: [{ type: "text", text, text_elements: [] }] }`，同步返回 `{ turn: { id, status } }`（需注意 `turn/completed` 可能与 `turn/start` 响应位于同一个 stdout 分块中）。
+    - `turn/steer`：`{ threadId, expectedTurnId, input: [{ type: "text", text, text_elements: [] }] }`（仅在当前轮运行中且无本地积压队列时使用）。
+    - `turn/interrupt`：`{ threadId, turnId }`（触发中断，收敛状态为 `interrupted`）。
+  - **流式通知与收敛信号**：
+    - `item/completed`：`params: { threadId, turnId, item: { type: "agentMessage", phase?: "commentary" | "final_answer", text } }`；`phase === "commentary"` 映射为进度回调 `onProgress`，其余 `agentMessage` 聚合为回复正文（需按 `threadId` 和 `turnId` 过滤）。
+    - `turn/completed`：`params: { threadId, turn: { id, status: "completed" | "interrupted" | "failed", items?, error?: { message } } }` 为真正收敛信号。
+  - **服务端反向审批请求（无人值守 fail-closed）**：
+    - `item/commandExecution/requestApproval` / `item/fileChange/requestApproval` → `{ decision: "decline" }`；
+    - `item/permissions/requestApproval` → `{ permissions: {}, scope: "turn" }`；
+    - `mcpServer/elicitation/request` → `{ action: "decline", content: null, _meta: null }`；
+    - 其余未知服务端请求返回 JSON-RPC `-32601`。
+- **作为主宿主（MCP + Hooks + `codex queue`）**：
+  - **MCP 握手与线程路由**：stdio MCP 子进程**不会**收到 `CODEX_THREAD_ID` 环境变量；Codex 客户端会先探测 `server/discover`，收到 `-32601` 后走标准 `initialize` / `tools/list` / `tools/call`。单次 `tools/call` 的 `params._meta.threadId` 与 `params._meta["x-codex-turn-metadata"].thread_id` 均携带发起调用的线程 ID，必须按单次调用元数据路由而非进程级全局变量。
+  - **Hooks 契约**（`${CODEX_HOME:-$HOME/.codex}/hooks.json`）：
+    - `UserPromptSubmit`：stdin 传入 `{ hook_event_name, session_id }`，返回 `{ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: "..." } }` 注入非唤醒上下文。
+    - `Stop`：stdin 传入 `{ hook_event_name, session_id, stop_hook_active? }`，返回 `{ decision: "block", reason: "..." }` 触发同轮续跑；当 `stop_hook_active === true` 时仅释放重入锁并返回 `{}` 防止无限递归。
+  - **后台入队唤醒**：`codex queue --thread <id> --message <text> --resume` 可为目标线程入队。根据 `codex queue --help`，`--resume` 恢复失败时仅打印警告而不会回滚入队，因此客户端严禁在收到警告时自动重试（否则造成重复消息）。
+
+---
+
 ## 适用条件与重验时机
 
 - `pi` RPC 契约适用于 `@earendil-works/pi-coding-agent 1.7.0`。
 - `dsh` headless/agent 契约适用于 `@deepseek-ai/dsh-headless` 与 `@deepseek-ai/dsh-agent` 当前全局安装版本；首次联调 `dsh --profile headless --patch <noema-dsh-rpc.yml>` 时需实测模块解析路径与 `ctx.agents.resume()` 的实际行为。
 - `agy` `stream-json` 与 `acp` 的 wire schema 需在首次 live 联调时实测抓包定稿并回写本文件。
+- `codex` `app-server`、MCP `_meta`、Hooks 与 `codex queue --resume` 契约基于 Codex CLI `0.177.3` 实测；Codex CLI 升级后需复核 `turn/start` 输入结构、`_meta` 线程字段及 `codex queue --resume` 的恢复行为。
