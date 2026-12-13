@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.0 -->
+## v0.3.0
+
+### New Features
+
+- [`9637dfa`](https://github.com/noegenesis-lab/harness/commit/9637dfa4c852d8a4d80511b762f220e8f3c3a941): Add `@noegenesis/harness-codex` for Codex CLI (persistent daemon over private Unix socket, stdio MCP server exposing all 9 tools, and `UserPromptSubmit`/`Stop` hooks) and built-in `CodexAppServerDriver` (`codex app-server`) in `@noegenesis/harness-core` for cross-harness multi-turn delegation with thread cold-resume. ([#17](https://github.com/noegenesis-lab/harness/pull/17) by @fu050409)
+
+### Refactors
+
+- [`384efdc`](https://github.com/noegenesis-lab/harness/commit/384efdc5259e3b1ffeb4f069c99913208da02c57): Harden concurrency and lifecycle ownership across `WakeupService`, `RuleScheduler`, `RuleEvaluator`, and `DelegationService` (shared `KeyedQueue`, serialized rule writes with generation invalidation, event-preserving deferred turn-end replay, per-`scopeKey` dispatch serialization, serialized group delegation settlement, and `StdioChildSession` exit handling), extract shared stdio primitives (`runtime/stdio/`) and static tool metadata (`wakeupToolMetadata`, `delegationToolMetadata`, `harnessToolMetadata`), reorganize `runtime/`/`services/`/`domain/`, and replace wildcard exports with explicit named exports.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.2.0 -->
 ## v0.2.0
 
