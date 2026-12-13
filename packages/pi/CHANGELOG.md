@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.2.1 -->
+## v0.2.1
+
+### Refactors
+
+- [`384efdc`](https://github.com/noegenesis-lab/harness/commit/384efdc5259e3b1ffeb4f069c99913208da02c57): Switch MCP server and Pi extension tool registration to static `harnessToolMetadata` from `@noegenesis/harness-core`, removing dummy `null as unknown as WakeupService` casts.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.2.0 -->
 ## v0.2.0
 
