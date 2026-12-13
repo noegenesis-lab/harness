@@ -5,11 +5,11 @@ import type {
   DelegationSendMode,
   DelegationStatus,
 } from '../domain/types.js'
+import { DELEGATION_HARNESSES } from '../domain/types.js'
 import type { DelegationService } from '../services/delegation-service.js'
 import type { WakeupService } from '../services/wakeup-service.js'
 import { type CanonicalToolSpec, createWakeupToolSpecs } from './tool-specs.js'
 
-const HARNESS_VALUES: readonly DelegationHarness[] = ['pi', 'agy', 'dsh', 'custom']
 const NOTIFY_VALUES: readonly DelegationNotifyMode[] = ['on_turn', 'on_group_settled', 'manual']
 const SEND_MODE_VALUES: readonly DelegationSendMode[] = ['prompt', 'steer', 'followup']
 const CUSTOM_PROTOCOL_VALUES: readonly CustomCliProtocol[] = ['jsonl', 'oneshot']
@@ -55,7 +55,7 @@ export function createDelegationToolSpecs(
       name: 'delegate_spawn',
       label: 'Spawn delegated subagent',
       description:
-        'Spawn a persistent, multi-turn subagent on the specified harness (pi, agy, dsh, or custom CLI) and submit its initial prompt asynchronously. Returns immediately without blocking; child turn settlements arrive via ContextEvents and wakeup rules.',
+        'Spawn a persistent, multi-turn subagent on the specified harness (pi, agy, dsh, codex, or custom CLI) and submit its initial prompt asynchronously. Returns immediately without blocking; child turn settlements arrive via ContextEvents and wakeup rules.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -63,7 +63,7 @@ export function createDelegationToolSpecs(
         properties: {
           harness: {
             type: 'string',
-            enum: HARNESS_VALUES,
+            enum: DELEGATION_HARNESSES,
             description: 'Target harness driver to run the delegated subagent.',
           },
           prompt: {
@@ -125,8 +125,8 @@ export function createDelegationToolSpecs(
       async execute(rawArgs, context) {
         const args = asObj(rawArgs, 'args')
         const harness = String(args.harness) as DelegationHarness
-        if (!HARNESS_VALUES.includes(harness)) {
-          throw new Error(`harness must be one of: ${HARNESS_VALUES.join(', ')}`)
+        if (!DELEGATION_HARNESSES.includes(harness)) {
+          throw new Error(`harness must be one of: ${DELEGATION_HARNESSES.join(', ')}`)
         }
         const prompt = asOptionalString(args.prompt, 'prompt')
         if (prompt === undefined || prompt.trim().length === 0) {

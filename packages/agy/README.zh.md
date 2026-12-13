@@ -20,7 +20,7 @@
 | 能力 | Antigravity App（启用 Sidecar） | `agy` CLI（MCP 内嵌守护） |
 | --- | --- | --- |
 | 全部 9 个 MCP 工具（6 个 `wakeup_*` + 3 个 `delegate_*`）与 `wakeup_rule_test` | 支持 | 支持 |
-| 跨 Harness 多轮委派（`pi` / `dsh` / `agy` / `custom`） | 支持（含空闲态 `agentapi` 唤醒） | 支持（配合 `delegate_manage` 及 `Stop`/`PreInvocation` Hooks） |
+| 跨 Harness 多轮委派（`pi` / `dsh` / `agy` / `codex` / `custom`） | 支持（含空闲态 `agentapi` 唤醒） | 支持（配合 `delegate_manage` 及 `Stop`/`PreInvocation` Hooks） |
 | 定时、Cron 与托管流源（`noop` / `stage` / `inject`） | 支持 | 支持（CLI 会话存活期间） |
 | 非唤醒上下文注入（`PreInvocation` Hook） | 支持 | 支持 |
 | 回合结束自主续跑（`turn_end` + `Stop` Hook） | 支持 | 支持 |
@@ -61,7 +61,7 @@ ln -s ~/.gemini/noema-harness-pkg/node_modules/@noegenesis/harness-agy ~/.gemini
 - `wakeup_rule_list`
 - `wakeup_rule_control`
 - `wakeup_rule_test`
-- `delegate_spawn`：在 `pi`（`pi --mode rpc`）、`dsh`（`dsh --profile headless --patch`）、`agy`（`agy acp --stdio`）或 `custom`（`jsonl`/`oneshot`）上异步启动持久化多轮子 Agent
+- `delegate_spawn`：在 `pi`（`pi --mode rpc`）、`dsh`（`dsh --profile headless --patch`）、`agy`（`agy acp --stdio`）、`codex`（`codex app-server`）或 `custom`（`jsonl`/`oneshot`）上异步启动持久化多轮子 Agent
 - `delegate_send`：向已有委派发送多轮追问或 `steer` 指令（支持凭 `remoteSessionId` 自动冷恢复）
 - `delegate_manage`：列出/查看委派状态、读取落盘长输出（`read_output`）、`abort` 中止当前轮或 `close`/`cancel` 结案
 

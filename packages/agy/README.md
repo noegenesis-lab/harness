@@ -20,7 +20,7 @@ Built strictly on Antigravity's official customization primitives—**Sidecar**,
 | Capability | Antigravity App (with Sidecar enabled) | `agy` CLI (embedded daemon in MCP) |
 | --- | --- | --- |
 | All 9 MCP tools (`6 wakeup_*` + `3 delegate_*`) & `wakeup_rule_test` | Supported | Supported |
-| Cross-harness multi-turn delegation (`pi`, `dsh`, `agy`, `custom`) | Supported (including idle `agentapi` wakeups on turn settlement) | Supported (manage/poll via `delegate_manage` + `Stop`/`PreInvocation` hooks) |
+| Cross-harness multi-turn delegation (`pi`, `dsh`, `agy`, `codex`, `custom`) | Supported (including idle `agentapi` wakeups on turn settlement) | Supported (manage/poll via `delegate_manage` + `Stop`/`PreInvocation` hooks) |
 | Timers, cron, managed CLI streams (`noop` / `stage` / `inject`) | Supported | Supported (while CLI session is open) |
 | Non-waking `inject` (`PreInvocation` Hook) | Supported | Supported |
 | Autonomous `turn_end` continuation (`Stop` Hook) | Supported | Supported |
@@ -61,7 +61,7 @@ Exposes the same nine tools as the DSH and Pi packages via MCP:
 - `wakeup_rule_list`
 - `wakeup_rule_control`
 - `wakeup_rule_test`
-- `delegate_spawn` — spawn persistent multi-turn subagents on `pi` (`pi --mode rpc`), `dsh` (`dsh --profile headless --patch`), `agy` (`agy acp --stdio`), or `custom` (`jsonl`/`oneshot`)
+- `delegate_spawn` — spawn persistent multi-turn subagents on `pi` (`pi --mode rpc`), `dsh` (`dsh --profile headless --patch`), `agy` (`agy acp --stdio`), `codex` (`codex app-server`), or `custom` (`jsonl`/`oneshot`)
 - `delegate_send` — send follow-up prompts or steering instructions (with automatic cold-resume via `remoteSessionId`)
 - `delegate_manage` — list/inspect delegations, read full spilled outputs (`read_output`), `abort`, or `close`/`cancel`
 

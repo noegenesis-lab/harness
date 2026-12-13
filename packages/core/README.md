@@ -11,10 +11,11 @@ Provides:
 - **Canonical tool definitions**: `createWakeupToolSpecs(wakeupService)` (6 `wakeup_*` tools), `createDelegationToolSpecs(delegationService)` (3 `delegate_*` tools), and `createHarnessToolSpecs(wakeupService, delegationService)` (all 9 tools) shared across host adapters.
 - **Built-in Node.js runtime adapters**:
   - Generic child-process script/stream runners, strict LF-only JSONL splitter (`LfLineSplitter`), local filesystem port, in-memory repository, and crash-safe atomic `JsonFileWakeupRepository`.
-  - Bidirectional stdio delegation drivers (`createDefaultDelegationDrivers()`): `PiRpcDriver` (`pi --mode rpc`), `AgyAcpDriver` (`agy acp --stdio`), `DshRpcDriver` (plus zero-dependency `dsh-rpc-plugin` Cordis overlay), and `CustomCliDriver` (`jsonl` and `oneshot` templates).
+  - Bidirectional stdio delegation drivers (`createDefaultDelegationDrivers()`): `PiRpcDriver` (`pi --mode rpc`), `AgyAcpDriver` (`agy acp --stdio`), `DshRpcDriver` (plus zero-dependency `dsh-rpc-plugin` Cordis overlay), `CodexAppServerDriver` (`codex app-server`), and `CustomCliDriver` (`jsonl` and `oneshot` templates).
 
 For ready-to-use host integrations, see:
 
 - [`@noegenesis/harness-dsh`](../dsh/README.md) for DeepSeek Harness
 - [`@noegenesis/harness-pi`](../pi/README.md) for Pi Coding Agent
 - [`@noegenesis/harness-agy`](../agy/README.md) for Google Antigravity
+- [`@noegenesis/harness-codex`](../codex/README.md) for Codex CLI

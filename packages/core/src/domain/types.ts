@@ -204,7 +204,8 @@ export interface StagedContextRecord {
   readonly createdAt: string
 }
 
-export type DelegationHarness = 'pi' | 'agy' | 'dsh' | 'custom'
+export const DELEGATION_HARNESSES = ['pi', 'agy', 'dsh', 'codex', 'custom'] as const
+export type DelegationHarness = (typeof DELEGATION_HARNESSES)[number]
 
 export type DelegationStatus = 'starting' | 'running' | 'idle' | 'closed' | 'cancelled' | 'failed'
 
