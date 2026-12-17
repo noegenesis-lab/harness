@@ -49,6 +49,9 @@ interface JsonRpcResponse {
 
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05'
 const HEALTH_PROBE_TIMEOUT_MS = 500
+// Headroom above DelegationService MAX_WAIT_TIMEOUT_MS (30_000ms) so bounded `wait`
+// tool calls return their structured timeout payload instead of failing with IpcTimeoutError.
+const TOOL_CALL_IPC_TIMEOUT_MS = 40_000
 
 export interface AgyMcpServerOptions {
   readonly paths?: Partial<AgyPaths>
@@ -74,6 +77,7 @@ export interface AgyMcpServerOptions {
  */
 export class AgyMcpHandler {
   private readonly paths: AgyPaths
+  private readonly explicitIpcClient: IpcRequester | undefined
   private ipc: IpcRequester
   private readonly defaultSessionId: string | undefined
   private readonly serverVersion: string
@@ -83,10 +87,13 @@ export class AgyMcpHandler {
   private readonly agentApi: AgentApiClient | undefined
   private embeddedSidecar: AgySidecarHandle | undefined
   private daemonInitPromise: Promise<AgySidecarHandle | undefined> | undefined
+  private recoveryPromise: Promise<boolean> | undefined
+  private lastInitReachedLiveDaemon = false
   private closed = false
 
   constructor(options: AgyMcpServerOptions = {}) {
     this.paths = resolveAgyPaths(options.paths)
+    this.explicitIpcClient = options.ipcClient
     this.ipc = options.ipcClient ?? new WakeupIpcClient(this.paths.socketPath)
     this.defaultSessionId = options.defaultSessionId ?? process.env.ANTIGRAVITY_CONVERSATION_ID
     this.serverVersion = options.serverVersion ?? PACKAGE_VERSION
@@ -122,6 +129,9 @@ export class AgyMcpHandler {
 
   async close(): Promise<void> {
     this.closed = true
+    if (this.recoveryPromise !== undefined) {
+      await this.recoveryPromise.catch(() => false)
+    }
     if (this.daemonInitPromise !== undefined) {
       await this.daemonInitPromise.catch(() => undefined)
     }
@@ -132,11 +142,43 @@ export class AgyMcpHandler {
     }
   }
 
+  private recoverDaemonAfterTransportError(): Promise<boolean> {
+    if (!this.embeddedDaemonEnabled || this.closed || this.explicitIpcClient !== undefined) {
+      return Promise.resolve(false)
+    }
+    if (this.embeddedSidecar !== undefined) {
+      return Promise.resolve(true)
+    }
+    if (this.recoveryPromise !== undefined) {
+      return this.recoveryPromise
+    }
+    this.recoveryPromise = (async () => {
+      try {
+        this.lastInitReachedLiveDaemon = false
+        this.daemonInitPromise = undefined
+        this.ipc = new WakeupIpcClient(this.paths.socketPath)
+        const sidecar = await this.ensureDaemon()
+        return (
+          sidecar !== undefined ||
+          this.embeddedSidecar !== undefined ||
+          this.lastInitReachedLiveDaemon
+        )
+      } finally {
+        this.recoveryPromise = undefined
+      }
+    })()
+    return this.recoveryPromise
+  }
+
   private async initEmbeddedDaemonIfNeeded(): Promise<AgySidecarHandle | undefined> {
     if (await this.isExternalSidecarAlive()) {
+      this.lastInitReachedLiveDaemon = true
       return undefined
     }
-    if (this.closed) return undefined
+    if (this.closed) {
+      this.lastInitReachedLiveDaemon = false
+      return undefined
+    }
 
     try {
       const sidecar = await startAgySidecar({
@@ -146,15 +188,31 @@ export class AgyMcpHandler {
       })
       if (this.closed) {
         await sidecar.stop()
+        this.lastInitReachedLiveDaemon = false
         return undefined
       }
       this.embeddedSidecar = sidecar
       this.ipc = sidecar.ipc.createDirectClient()
+      this.lastInitReachedLiveDaemon = true
       process.stderr.write(
         `[noema-harness] Started embedded wakeup daemon on ${sidecar.paths.socketPath}\n`,
       )
       return sidecar
     } catch (error: unknown) {
+      // Another peer MCP process may have won socket election right before us: re-probe
+      // once so we proxy to the winning live daemon instead of degrading to offline mode.
+      const errCode =
+        error !== null &&
+        typeof error === 'object' &&
+        'code' in error &&
+        typeof error.code === 'string'
+          ? error.code
+          : undefined
+      if (errCode === 'EADDRINUSE' && (await this.isExternalSidecarAlive())) {
+        this.lastInitReachedLiveDaemon = true
+        return undefined
+      }
+      this.lastInitReachedLiveDaemon = false
       process.stderr.write(
         `[noema-harness] Embedded daemon unavailable (${error instanceof Error ? error.message : String(error)}); continuing with IPC/offline mode\n`,
       )
@@ -248,7 +306,7 @@ export class AgyMcpHandler {
               jsonrpc: '2.0',
               id: req.id,
               result: {
-                content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+                content: [{ type: 'text', text: JSON.stringify(result) }],
               },
             }
           } catch (error: unknown) {
@@ -287,7 +345,13 @@ export class AgyMcpHandler {
   }
 
   private async invokeTool(name: string, args: unknown): Promise<unknown> {
+    if (this.closed) {
+      throw new Error('AgyMcpHandler is closed')
+    }
     await this.ensureDaemon()
+    if (this.closed) {
+      throw new Error('AgyMcpHandler is closed')
+    }
 
     const payload = {
       method: 'tool/call' as const,
@@ -298,19 +362,64 @@ export class AgyMcpHandler {
       },
     }
 
+    const attemptedIpc = this.ipc
     try {
-      return await this.ipc.request(payload, 30_000)
+      return await attemptedIpc.request(payload, TOOL_CALL_IPC_TIMEOUT_MS)
     } catch (error: unknown) {
       // Only fall back when the Sidecar IPC transport itself is unreachable;
       // never re-execute on remote business/validation errors or execution timeouts.
       if (!(error instanceof IpcTransportError)) {
         throw error
       }
+      if (this.closed) {
+        throw error
+      }
+
+      // Wait for any in-flight recovery triggered by a concurrent tool call before deciding
+      // whether to retry on the newly installed live client or initiate recovery ourselves.
+      if (this.recoveryPromise !== undefined) {
+        await this.recoveryPromise
+      }
+      if (this.closed) {
+        throw error
+      }
+
+      if (this.ipc !== attemptedIpc) {
+        try {
+          return await this.ipc.request(payload, TOOL_CALL_IPC_TIMEOUT_MS)
+        } catch (retryError: unknown) {
+          if (!(retryError instanceof IpcTransportError)) {
+            throw retryError
+          }
+        }
+      } else if (
+        this.embeddedDaemonEnabled &&
+        this.embeddedSidecar === undefined &&
+        this.explicitIpcClient === undefined
+      ) {
+        const recovered = await this.recoverDaemonAfterTransportError()
+        if (recovered) {
+          try {
+            return await this.ipc.request(payload, TOOL_CALL_IPC_TIMEOUT_MS)
+          } catch (retryError: unknown) {
+            if (!(retryError instanceof IpcTransportError)) {
+              throw retryError
+            }
+          }
+        }
+      }
+
+      if (this.closed) {
+        throw error
+      }
 
       const fallbackSocket = defaultHomeSocketPath()
       if (!this.hasExplicitSocket && this.paths.socketPath !== fallbackSocket) {
         try {
-          return await new WakeupIpcClient(fallbackSocket).request(payload, 30_000)
+          return await new WakeupIpcClient(fallbackSocket).request(
+            payload,
+            TOOL_CALL_IPC_TIMEOUT_MS,
+          )
         } catch (fallbackError: unknown) {
           if (!(fallbackError instanceof IpcTransportError)) {
             throw fallbackError
