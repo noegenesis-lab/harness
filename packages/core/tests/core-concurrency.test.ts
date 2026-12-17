@@ -1216,4 +1216,171 @@ describe('core public export baseline & concurrency hardening', () => {
     await delegation.dispose()
     await service.dispose()
   })
+
+  it('keeps sibling tasks in the same group unblocked during slow spawn/abort/close and reaps handle.close asynchronously while dispose awaits full reaping', async () => {
+    const repo = new InMemoryWakeupRepository()
+    const fs = createFakeFs()
+    const wakeupService = new WakeupService({
+      repository: repo,
+      runner: {
+        async run() {
+          return { exitCode: 0, stdout: '{}', stderr: '', timedOut: false, durationMs: 0 }
+        },
+      },
+      streamFactory: createNoopStreamFactory(),
+      dispatcher: {
+        async inject() {
+          return { delivered: false }
+        },
+        async wakeup() {
+          return { sessionId: 'parent' }
+        },
+      },
+      fs,
+    })
+
+    const slowSpawnGate = deferred<void>()
+    const slowAbortGate = deferred<void>()
+    const slowCloseGate = deferred<void>()
+    let slowCloseFinished = false
+    let spawnSeq = 0
+
+    const delegation = new DelegationService({
+      repository: repo,
+      wakeupService,
+      fs,
+      drivers: [
+        {
+          harness: 'pi',
+          async spawn(req): Promise<DelegationSessionHandle> {
+            spawnSeq += 1
+            const mySeq = spawnSeq
+            if (mySeq === 1) {
+              await slowSpawnGate.promise
+            }
+            return {
+              remoteSessionId: `r-${mySeq}`,
+              async send() {},
+              async abort() {
+                if (mySeq === 2) {
+                  await slowAbortGate.promise
+                }
+              },
+              async close() {
+                if (mySeq === 2) {
+                  await slowCloseGate.promise
+                  slowCloseFinished = true
+                }
+                req.onExit(0, null, '')
+              },
+            }
+          },
+        },
+      ],
+    })
+
+    // 1. Start slow spawn #1 in grp-parallel; sibling #2 in the SAME group must spawn & send immediately!
+    const slowSpawnPromise = delegation.spawn({
+      harness: 'pi',
+      prompt: 'slow-1',
+      parentSessionId: 'parent',
+      groupId: 'grp-parallel',
+      notify: 'on_group_settled',
+    })
+    await vi.waitFor(() => expect(spawnSeq).toBe(1))
+
+    const fastSibling = await delegation.spawn({
+      harness: 'pi',
+      prompt: 'fast-2',
+      parentSessionId: 'parent',
+      groupId: 'grp-parallel',
+      notify: 'on_group_settled',
+    })
+    expect(fastSibling.status).toBe('running')
+
+    // 2. While fastSibling (#2) is stuck in slow abort(), sibling #3 in the SAME group spawns & sends cleanly!
+    const slowAbortPromise = delegation.abort(fastSibling.delegationId)
+    const fastSibling3 = await delegation.spawn({
+      harness: 'pi',
+      prompt: 'fast-3',
+      parentSessionId: 'parent',
+      groupId: 'grp-parallel',
+      notify: 'on_group_settled',
+    })
+    expect(fastSibling3.status).toBe('running')
+
+    // 3. Closing #2 returns in milliseconds even though its handle.close() is held on slowCloseGate!
+    const closeStart = Date.now()
+    const closed2 = await delegation.close(fastSibling.delegationId)
+    const closeElapsedMs = Date.now() - closeStart
+    expect(closed2.status).toBe('closed')
+    expect(closeElapsedMs).toBeLessThan(150)
+    expect(slowCloseFinished).toBe(false)
+
+    // Sibling #3 can still send while #2 is being reaped asynchronously
+    const sent3 = await delegation.send({
+      delegationId: fastSibling3.delegationId,
+      message: 'followup while sibling reaping',
+    })
+    expect(sent3.turnIndex).toBe(2)
+
+    // Release spawn #1 and abort #2
+    slowSpawnGate.resolve()
+    slowAbortGate.resolve()
+    await slowSpawnPromise
+    await slowAbortPromise
+
+    // 4. dispose() MUST await pending async reaps so zero orphan subprocesses survive teardown
+    let disposeDone = false
+    const disposePromise = delegation.dispose().then(() => {
+      disposeDone = true
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(disposeDone).toBe(false)
+    slowCloseGate.resolve()
+    await disposePromise
+    expect(slowCloseFinished).toBe(true)
+    expect(disposeDone).toBe(true)
+
+    await wakeupService.dispose()
+  })
+
+  it('keeps harnessToolMetadata strictly within DSH-supported JSON Schema keys', () => {
+    const allowedKeys = new Set([
+      'type',
+      'oneOf',
+      'properties',
+      'required',
+      'additionalProperties',
+      'items',
+      'enum',
+      'const',
+      'description',
+      'title',
+      'default',
+      'examples',
+    ])
+    const visit = (node: Record<string, unknown>, path: string) => {
+      for (const key of Object.keys(node)) {
+        expect(allowedKeys.has(key), `disallowed JSON Schema key "${key}" at ${path}`).toBe(true)
+      }
+      if (node.properties && typeof node.properties === 'object') {
+        for (const [prop, child] of Object.entries(node.properties as Record<string, unknown>)) {
+          visit(child as Record<string, unknown>, `${path}.properties.${prop}`)
+        }
+      }
+      if (node.items && typeof node.items === 'object') {
+        visit(node.items as Record<string, unknown>, `${path}.items`)
+      }
+      if (Array.isArray(node.oneOf)) {
+        for (let idx = 0; idx < node.oneOf.length; idx++) {
+          visit(node.oneOf[idx] as Record<string, unknown>, `${path}.oneOf[${idx}]`)
+        }
+      }
+    }
+    for (const tool of harnessToolMetadata) {
+      visit(tool.parameters as unknown as Record<string, unknown>, tool.name)
+    }
+  })
 })

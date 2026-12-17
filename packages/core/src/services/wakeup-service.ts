@@ -21,6 +21,7 @@ import type {
   RuleEvaluationSummary,
   RuleLimits,
   RuleRecord,
+  RuleStatus,
   RuleTarget,
   ScriptRecord,
   ScriptRef,
@@ -29,6 +30,7 @@ import type {
   StreamRestartPolicy,
   StreamSourceRecord,
   TriggerKind,
+  WakeupAction,
   WakeupPluginConfig,
   WakeupScriptDecision,
 } from '../domain/types.js'
@@ -91,6 +93,30 @@ export interface RuleView extends RuleRecord {
   readonly waitingForTurnEnd: boolean
 }
 
+export interface RuleCompactEvaluation {
+  readonly evaluatedAt: string
+  readonly ok: boolean
+  readonly action?: WakeupAction
+  readonly wokeUp: boolean
+  readonly suppressedReason?: string
+  readonly error?: string
+}
+
+export interface RuleSummary {
+  readonly id: string
+  readonly name: string
+  readonly status: RuleStatus
+  readonly target: RuleTarget
+  readonly driverKinds: readonly RuleDriver['kind'][]
+  readonly stagedContextCount: number
+  readonly waitingForTurnEnd: boolean
+  readonly updatedAt: string
+  readonly nextRunAt?: string
+  readonly lastEvaluation?: RuleCompactEvaluation
+}
+
+export type RuleTestDecisionSummary = Omit<WakeupScriptDecision, 'context'>
+
 export interface IngestContextEventResult {
   readonly accepted: boolean
   readonly deduplicated?: boolean
@@ -107,8 +133,9 @@ export interface RuleTestOptions {
 export interface RuleTestResult {
   readonly ok: boolean
   readonly ruleId: string
-  readonly decision?: WakeupScriptDecision
-  readonly contextBlocks: readonly ContextBlock[]
+  readonly decision?: RuleTestDecisionSummary
+  readonly contextBlocks?: readonly ContextBlock[]
+  readonly contextBlockCount: number
   readonly composedPreview?: string
   readonly contextErrors: readonly string[]
   readonly error?: string
@@ -473,7 +500,7 @@ export class WakeupService {
       return {
         ok: false,
         ruleId: rule.id,
-        contextBlocks: [],
+        contextBlockCount: 0,
         contextErrors: [],
         error: triggerResult.error,
         ...(triggerResult.stderrPreview === undefined
@@ -484,6 +511,7 @@ export class WakeupService {
     }
 
     const decision = triggerResult.decision
+    const { context: _omittedContext, ...decisionSummary } = decision
     const materialized =
       decision.action === 'noop'
         ? { blocks: [] as ContextBlock[], errors: [] as string[] }
@@ -504,11 +532,14 @@ export class WakeupService {
           })
         : undefined
 
+    const includeContextBlocks = composedPreview === undefined && decision.action !== 'noop'
+
     return {
       ok: true,
       ruleId: rule.id,
-      decision,
-      contextBlocks: materialized.blocks,
+      decision: decisionSummary,
+      contextBlockCount: materialized.blocks.length,
+      ...(includeContextBlocks ? { contextBlocks: materialized.blocks } : {}),
       contextErrors: materialized.errors,
       ...(composedPreview === undefined ? {} : { composedPreview }),
       ...(triggerResult.stderrPreview === undefined

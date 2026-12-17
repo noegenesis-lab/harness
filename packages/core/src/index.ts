@@ -49,17 +49,21 @@ export {
   type ContextEventInput,
   type ContextProviderBinding,
   type CustomCliProtocol,
+  DEFAULT_DELEGATION_NOTIFY_PREVIEW_CHARS,
   DEFAULT_DELEGATION_PREVIEW_CHARS,
   DEFAULT_MAX_STDOUT_BYTES,
+  DEFAULT_READ_OUTPUT_MAX_CHARS,
   DEFAULT_TIMEOUT_MS,
   DELEGATION_HARNESSES,
   type DelegationEventPayload,
   type DelegationGroupSummary,
   type DelegationHarness,
   type DelegationNotifyMode,
+  type DelegationReceipt,
   type DelegationRecord,
   type DelegationSendMode,
   type DelegationStatus,
+  type DelegationSummary,
   type DelegationTurnRecord,
   type DynamicContextInvocation,
   type JsonObject,
@@ -116,14 +120,21 @@ export type {
   DelegationTurnResult,
 } from './services/delegation-ports.js'
 export {
+  type CloseManyDelegationsRequest,
+  type CloseManyDelegationsResult,
   DelegationService,
   type DelegationServiceConfig,
   type DelegationServiceDeps,
+  type PruneDelegationsRequest,
+  type PruneDelegationsResult,
+  type ReadDelegationOutputOptions,
   type ReadDelegationOutputResult,
   type SendDelegationRequest,
   type SendDelegationResult,
   type SpawnDelegationRequest,
   type SpawnDelegationResult,
+  type WaitDelegationRequest,
+  type WaitDelegationResult,
 } from './services/delegation-service.js'
 export {
   type Clock,
@@ -153,6 +164,9 @@ export {
   type IngestContextEventResult,
   type PutRuleRequest,
   type PutStreamSourceRequest,
+  type RuleCompactEvaluation,
+  type RuleSummary,
+  type RuleTestDecisionSummary,
   type RuleTestOptions,
   type RuleTestResult,
   type RuleView,
@@ -161,6 +175,7 @@ export {
   WakeupService,
   type WakeupServiceDeps,
 } from './services/wakeup-service.js'
+
 // ---- Tools ----
 export {
   createDelegationToolSpecs,

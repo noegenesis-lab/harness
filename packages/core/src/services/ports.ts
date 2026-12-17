@@ -113,6 +113,8 @@ export interface FileSystemPort {
   readFile(filePath: string): Promise<string>
   exists(filePath: string): Promise<boolean>
   defaultScriptsDir(): string
+  removeFile?(filePath: string): Promise<void>
+  removeDir?(dirPath: string): Promise<void>
 }
 
 export interface Clock {

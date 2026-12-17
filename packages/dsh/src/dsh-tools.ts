@@ -11,7 +11,7 @@ const OPEN_OBJECT_SCHEMA: DshJsonSchemaNode = {
 }
 
 function renderJson(_args: unknown, value: unknown): DshContentBlock[] {
-  return [{ type: 'text', text: JSON.stringify(value, null, 2) }]
+  return [{ type: 'text', text: JSON.stringify(value) }]
 }
 
 /**

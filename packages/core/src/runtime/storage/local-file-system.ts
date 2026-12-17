@@ -1,4 +1,4 @@
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { FileSystemPort } from '../../services/ports.js'
@@ -36,5 +36,13 @@ export class LocalFileSystemPort implements FileSystemPort {
     } catch {
       return false
     }
+  }
+
+  async removeFile(filePath: string): Promise<void> {
+    await rm(filePath, { force: true })
+  }
+
+  async removeDir(dirPath: string): Promise<void> {
+    await rm(dirPath, { recursive: true, force: true })
   }
 }

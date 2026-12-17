@@ -1,14 +1,16 @@
-import type {
-  BuiltinTriggerId,
-  ContextBlock,
-  ContextEvent,
-  DelegationEventPayload,
-  DelegationGroupSummary,
-  WakeupScriptDecision,
-  WakeupScriptInput,
+import {
+  type BuiltinTriggerId,
+  type ContextBlock,
+  type ContextEvent,
+  DEFAULT_DELEGATION_NOTIFY_PREVIEW_CHARS,
+  type DelegationEventPayload,
+  type DelegationGroupSummary,
+  type WakeupScriptDecision,
+  type WakeupScriptInput,
 } from './types.js'
 
 const SETTLEMENT_EVENT_TYPES = new Set(['turn_settled', 'failed', 'exited'])
+const GROUP_NOTIFY_PREVIEW_CHARS = 400
 
 function isDelegationPayload(value: unknown): value is DelegationEventPayload {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
@@ -36,6 +38,7 @@ function asGroupSummary(value: unknown): DelegationGroupSummary | undefined {
 function formatDelegationEventBlock(
   event: ContextEvent,
   payload: DelegationEventPayload,
+  maxPreviewChars: number,
 ): ContextBlock {
   const label = payload.name ? `${payload.name} (${payload.delegationId})` : payload.delegationId
   const titleParts = [`Delegation ${label}`, payload.harness, event.type ?? payload.status]
@@ -56,7 +59,20 @@ function formatDelegationEventBlock(
     lines.push(`fullOutputPath: ${payload.outputFilePath}`)
   }
   if (payload.outputPreview !== undefined && payload.outputPreview.length > 0) {
-    lines.push('', payload.outputPreview)
+    if (payload.outputPreview.length > maxPreviewChars) {
+      const clipped = payload.outputPreview.slice(0, maxPreviewChars)
+      const turnHint = payload.turnIndex === undefined ? '' : `, turnIndex: ${payload.turnIndex}`
+      const truncationNote =
+        payload.outputFilePath !== undefined && payload.outputFilePath.length > 0
+          ? `preview clipped at ${maxPreviewChars} chars; full output saved`
+          : `truncated ${payload.outputPreview.length - maxPreviewChars} chars`
+      lines.push(
+        '',
+        `${clipped}\n... [${truncationNote}; use delegate_manage(action: "read_output", delegationId: "${payload.delegationId}"${turnHint}, offset, maxChars)]`,
+      )
+    } else {
+      lines.push('', payload.outputPreview)
+    }
   }
 
   return {
@@ -108,7 +124,13 @@ function evaluateDelegationNotify(input: WakeupScriptInput): WakeupScriptDecisio
     }
   }
 
-  const blocks = relevant.map(({ event, payload }) => formatDelegationEventBlock(event, payload))
+  const previewCap =
+    mode === 'on_group_settled'
+      ? Math.min(DEFAULT_DELEGATION_NOTIFY_PREVIEW_CHARS, GROUP_NOTIFY_PREVIEW_CHARS)
+      : DEFAULT_DELEGATION_NOTIFY_PREVIEW_CHARS
+  const blocks = relevant.map(({ event, payload }) =>
+    formatDelegationEventBlock(event, payload, previewCap),
+  )
 
   if (mode === 'on_group_settled') {
     const latest = relevant[relevant.length - 1]

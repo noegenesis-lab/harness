@@ -13,7 +13,7 @@ import { JsonlTransport } from '../stdio/jsonl-transport.js'
 import { PendingRequests } from '../stdio/pending-requests.js'
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 20_000
-const DEFAULT_CLOSE_GRACE_MS = 3_000
+const DEFAULT_CLOSE_GRACE_MS = 1_000
 
 function readPackageVersion(): string {
   try {

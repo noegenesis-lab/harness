@@ -111,7 +111,7 @@ describe('@noegenesis/harness-pi extension', () => {
 
     const ruleTool = mock.tools.get('wakeup_rule_put')
     expect(ruleTool).toBeDefined()
-    await ruleTool?.execute(
+    const putResult = await ruleTool?.execute(
       'call-2',
       {
         id: 'pi-watch',
@@ -123,6 +123,9 @@ describe('@noegenesis/harness-pi extension', () => {
       undefined,
       { sessionId: 'pi-main' },
     )
+    const putText = putResult?.content[0]?.text ?? ''
+    expect(putText).toBe(JSON.stringify(putResult?.details))
+    expect(putText).not.toContain('\n  ')
 
     // 1. Stage -> zero messages, zero user wakeups
     await service.ingestContextEvent({ source: 'ext', payload: { mode: 'stage' } })

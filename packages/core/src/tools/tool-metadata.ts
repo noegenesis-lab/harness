@@ -4,6 +4,7 @@ import {
   type DelegationNotifyMode,
   type DelegationSendMode,
   type DelegationStatus,
+  type RuleStatus,
   type ScriptKind,
   type StreamParseMode,
 } from '../domain/types.js'
@@ -54,6 +55,7 @@ export interface CanonicalToolSpec extends ToolMetadata {
 
 export const SCRIPT_KIND_VALUES: readonly ScriptKind[] = ['trigger', 'context', 'combined']
 export const STREAM_PARSE_MODE_VALUES: readonly StreamParseMode[] = ['ndjson', 'line']
+export const RULE_STATUS_VALUES: readonly RuleStatus[] = ['active', 'paused', 'completed']
 export const DELEGATION_NOTIFY_VALUES: readonly DelegationNotifyMode[] = [
   'on_turn',
   'on_group_settled',
@@ -73,6 +75,7 @@ export const DELEGATION_STATUS_VALUES: readonly DelegationStatus[] = [
   'cancelled',
   'failed',
 ]
+export const DELEGATION_WAIT_FOR_VALUES = ['any', 'all'] as const
 
 export const wakeupToolMetadata: readonly ToolMetadata[] = [
   {
@@ -244,16 +247,36 @@ export const wakeupToolMetadata: readonly ToolMetadata[] = [
     name: 'wakeup_rule_list',
     label: 'List wakeup rules',
     description:
-      'List all persistent wakeup rules or inspect one rule by id, including its persisted state, staged context count, and latest evaluation summary.',
+      'List persistent wakeup rules (compact summaries excluding completed rules by default) or inspect one rule in full by id.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         id: { type: 'string', description: 'Optional rule id to view a single rule in full.' },
+        status: {
+          type: 'string',
+          enum: RULE_STATUS_VALUES,
+          description: 'Optional rule status filter.',
+        },
+        includeCompleted: {
+          type: 'boolean',
+          description:
+            'Include completed rules (such as historical delegate-notify-* rules) when status is omitted (default: false).',
+        },
+        limit: {
+          type: 'integer',
+          description: 'Maximum number of rules to return.',
+        },
+        full: {
+          type: 'boolean',
+          description:
+            'Return full rule records including state and trigger definitions instead of compact summaries (default: false).',
+        },
       },
     },
     concurrencySafe: true,
   },
+
   {
     name: 'wakeup_rule_control',
     label: 'Control wakeup rule',
@@ -410,7 +433,7 @@ export const delegationToolMetadata: readonly ToolMetadata[] = [
     name: 'delegate_manage',
     label: 'Manage delegated subagents',
     description:
-      'Inspect, read full turn outputs, abort the active turn, or close/cancel persistent delegated subagents.',
+      'List summaries, inspect full records, read paginated turn outputs, wait for settlement, abort active turns, close/cancel single or grouped delegations, or prune terminal records and spilled disk outputs.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -418,13 +441,19 @@ export const delegationToolMetadata: readonly ToolMetadata[] = [
       properties: {
         action: {
           type: 'string',
-          enum: ['list', 'get', 'read_output', 'abort', 'close', 'cancel'],
+          enum: ['list', 'get', 'read_output', 'abort', 'close', 'cancel', 'prune', 'wait'],
           description: 'Operation to perform on delegations.',
         },
         delegationId: {
           type: 'string',
           description:
-            'Delegation identifier (required for get, read_output, abort, close, cancel).',
+            'Delegation identifier (required for get, read_output, abort; single-target selector for close, cancel, prune, wait).',
+        },
+        delegationIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Optional list of delegation identifiers for batch action="close", "cancel", or "prune".',
         },
         turnIndex: {
           type: 'integer',
@@ -432,12 +461,60 @@ export const delegationToolMetadata: readonly ToolMetadata[] = [
         },
         groupId: {
           type: 'string',
-          description: 'Optional group filter for action="list".',
+          description:
+            'Optional group identifier for action="list", batch "close"/"cancel", "prune", or "wait".',
         },
         status: {
           type: 'string',
           enum: DELEGATION_STATUS_VALUES,
           description: 'Optional status filter for action="list".',
+        },
+        includeClosed: {
+          type: 'boolean',
+          description:
+            'Include closed and cancelled delegations in action="list" when status is omitted (default: false).',
+        },
+        allSessions: {
+          type: 'boolean',
+          description:
+            'Include delegations from all parent sessions in action="list", batch "close"/"cancel", "prune", or "wait" (default: false, scoped to current session when available).',
+        },
+        limit: {
+          type: 'integer',
+          description: 'Optional maximum number of delegation summaries returned by action="list".',
+        },
+        offset: {
+          type: 'integer',
+          description: 'Optional 0-based character offset for action="read_output" (default: 0).',
+        },
+        maxChars: {
+          type: 'integer',
+          description:
+            'Optional maximum characters returned by action="read_output" (default: 16384).',
+        },
+        tail: {
+          type: 'boolean',
+          description:
+            'When true on action="read_output", return the last maxChars characters of the turn output.',
+        },
+        includeFailed: {
+          type: 'boolean',
+          description:
+            'When true on action="prune", also prune failed delegations in addition to closed/cancelled ones (default: false).',
+        },
+        olderThanMs: {
+          type: 'integer',
+          description: 'Optional minimum age in milliseconds since updatedAt for action="prune".',
+        },
+        timeoutMs: {
+          type: 'integer',
+          description:
+            'Optional bounded wait timeout in milliseconds for action="wait" (default: 10000, max: 30000).',
+        },
+        waitFor: {
+          type: 'string',
+          enum: DELEGATION_WAIT_FOR_VALUES,
+          description: 'Settlement condition for group action="wait": "all" (default) or "any".',
         },
       },
     },

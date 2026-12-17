@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -111,5 +111,49 @@ describe('runtime/JsonFileWakeupRepository', () => {
     const files = await readdir(workDir)
     expect(files.filter((f) => f.endsWith('.tmp'))).toHaveLength(0)
     expect(failingRepo.listScripts()).toHaveLength(0)
+  })
+
+  it('writes compact single-line JSON on disk and preserves untouched collections across incremental writes', async () => {
+    const dbPath = join(workDir, 'compact.json')
+    const repo = await JsonFileWakeupRepository.open(dbPath)
+
+    await repo.putScript({
+      id: 's1',
+      name: 'Script 1',
+      kind: 'trigger',
+      source: { kind: 'command', command: ['echo', 'ok'] },
+      createdAt: '2026-12-17T00:00:00.000Z',
+      updatedAt: '2026-12-17T00:00:00.000Z',
+    })
+    await repo.putDelegation({
+      id: 'del-1',
+      parentSessionId: 'sess-1',
+      harness: 'pi',
+      cwd: workDir,
+      status: 'idle',
+      depth: 1,
+      notifyMode: 'manual',
+      turns: [],
+      createdAt: '2026-12-17T00:00:00.000Z',
+      updatedAt: '2026-12-17T00:00:00.000Z',
+    })
+
+    const raw = await readFile(dbPath, 'utf8')
+    expect(raw).not.toContain('\n')
+    expect(raw).not.toContain('  "')
+    const parsed = JSON.parse(raw) as {
+      version: number
+      scripts: Record<string, unknown>
+      delegations: Record<string, unknown>
+    }
+    expect(parsed.version).toBe(1)
+    expect(Object.keys(parsed.scripts)).toEqual(['s1'])
+    expect(Object.keys(parsed.delegations)).toEqual(['del-1'])
+
+    // Delete only delegation; script must stay intact in reopened repo
+    expect(await repo.deleteDelegation('del-1')).toBe(true)
+    const reopened = await JsonFileWakeupRepository.open(dbPath)
+    expect(reopened.getScript('s1')?.name).toBe('Script 1')
+    expect(reopened.getDelegation('del-1')).toBeUndefined()
   })
 })

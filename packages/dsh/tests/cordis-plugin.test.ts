@@ -177,8 +177,11 @@ describe('adapters/cordis-plugin & DSH contract compliance', () => {
     for (const def of registeredTools.values()) {
       assertDshJsonSchema(def.parameters, `${def.name}.parameters`)
       assertDshJsonSchema(def.output.schema, `${def.name}.output`)
-      const rendered = def.output.render({}, { ok: true })
+      const sample = { ok: true, nested: { count: 1 } }
+      const rendered = def.output.render({}, sample)
       expect(rendered[0]?.type).toBe('text')
+      expect(rendered[0]?.text).toBe(JSON.stringify(sample))
+      expect(rendered[0]?.text).not.toContain('\n  ')
     }
 
     // Use the Agent tools directly to save a script and create a rule for the sleeping session

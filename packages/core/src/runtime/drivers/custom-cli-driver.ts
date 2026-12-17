@@ -7,7 +7,7 @@ import type {
 import { StdioChildSession } from '../stdio/child-session.js'
 import { JsonlTransport } from '../stdio/jsonl-transport.js'
 
-const DEFAULT_CLOSE_GRACE_MS = 2_000
+const DEFAULT_CLOSE_GRACE_MS = 1_000
 
 function renderTemplateCommand(
   template: readonly string[],

@@ -7,6 +7,7 @@ import {
   ChildProcessScriptRunner,
   ChildProcessStreamFactory,
   CustomCliDriver,
+  createDelegationToolSpecs,
   type DelegationDriver,
   type DelegationDriverSpawnRequest,
   DelegationService,
@@ -412,5 +413,341 @@ describe('delegation hardening regressions', () => {
     const repo2 = await JsonFileWakeupRepository.open(stateFile)
     expect(repo2.listDelegations()).toHaveLength(1)
     expect(repo2.listDelegations()[0]?.extraArgs).toEqual(['--flag', ''])
+  })
+
+  it('supports event-driven wait (immediate settle, group any/all, timeout, and AbortSignal)', async () => {
+    const repo = new InMemoryWakeupRepository()
+    const fsPort = new LocalFileSystemPort(join(workDir, 'scripts'))
+    const { dispatcher } = createFakeDispatcher()
+    const wakeup = new WakeupService({
+      repository: repo,
+      runner: new ChildProcessScriptRunner(),
+      streamFactory: new ChildProcessStreamFactory(),
+      dispatcher,
+      fs: fsPort,
+    })
+
+    const callbacks = new Map<string, DelegationDriverSpawnRequest>()
+    const mockDriver: DelegationDriver = {
+      harness: 'pi',
+      async spawn(req): Promise<DelegationSessionHandle> {
+        callbacks.set(req.delegationId, req)
+        return {
+          remoteSessionId: `mock-${req.delegationId}`,
+          async send() {},
+          async abort() {},
+          async close() {},
+        }
+      },
+    }
+
+    const delegation = new DelegationService({
+      repository: repo,
+      wakeupService: wakeup,
+      fs: fsPort,
+      drivers: [mockDriver],
+      config: { defaultCwd: workDir },
+    })
+    await wakeup.start()
+    await delegation.start()
+
+    try {
+      const a = await delegation.spawn({
+        parentSessionId: 'p1',
+        harness: 'pi',
+        groupId: 'wait-grp',
+        prompt: 'task-a',
+        notify: 'manual',
+      })
+      const b = await delegation.spawn({
+        parentSessionId: 'p1',
+        harness: 'pi',
+        groupId: 'wait-grp',
+        prompt: 'task-b',
+        notify: 'manual',
+      })
+
+      // 1. Timeout cleanly when nothing settles
+      const timedOutRes = await delegation.wait({
+        delegationId: a.delegationId,
+        timeoutMs: 30,
+      })
+      expect(timedOutRes.settled).toBe(false)
+      expect(timedOutRes.timedOut).toBe(true)
+
+      // 2. AbortSignal cancels wait immediately without waiting for timeoutMs
+      const ac = new AbortController()
+      const abortStart = Date.now()
+      const abortedPromise = delegation.wait({
+        delegationId: a.delegationId,
+        timeoutMs: 10_000,
+        signal: ac.signal,
+      })
+      queueMicrotask(() => ac.abort())
+      const abortedRes = await abortedPromise
+      expect(abortedRes.settled).toBe(false)
+      expect(abortedRes.timedOut).toBe(false)
+      expect(Date.now() - abortStart).toBeLessThan(500)
+
+      // 3. Group waitFor="any" wakes immediately when first task settles
+      const anyStart = Date.now()
+      const anyPromise = delegation.wait({
+        groupId: 'wait-grp',
+        parentSessionId: 'p1',
+        waitFor: 'any',
+        timeoutMs: 10_000,
+      })
+      queueMicrotask(() => {
+        callbacks.get(a.delegationId)?.onTurnSettled({ ok: true, text: 'A done' })
+      })
+      const anyRes = await anyPromise
+      expect(anyRes.settled).toBe(true)
+      expect(anyRes.timedOut).toBe(false)
+      expect(Date.now() - anyStart).toBeLessThan(500)
+
+      // 4. Group waitFor="all" waits until b also settles (via close or turn settlement)
+      const allPromise = delegation.wait({
+        groupId: 'wait-grp',
+        parentSessionId: 'p1',
+        waitFor: 'all',
+        timeoutMs: 10_000,
+      })
+      queueMicrotask(() => {
+        callbacks.get(b.delegationId)?.onTurnSettled({ ok: true, text: 'B done' })
+      })
+      const allRes = await allPromise
+      expect(allRes.settled).toBe(true)
+      expect(allRes.timedOut).toBe(false)
+      expect(allRes.delegations.every((d) => d.status === 'idle')).toBe(true)
+    } finally {
+      await delegation.dispose()
+      await wakeup.dispose()
+    }
+  })
+
+  it('deduplicates concurrent cold-resume send() launches without suppressing the live handle', async () => {
+    const repo = new InMemoryWakeupRepository()
+    const fsPort = new LocalFileSystemPort(join(workDir, 'scripts'))
+    const { dispatcher } = createFakeDispatcher()
+    const wakeup = new WakeupService({
+      repository: repo,
+      runner: new ChildProcessScriptRunner(),
+      streamFactory: new ChildProcessStreamFactory(),
+      dispatcher,
+      fs: fsPort,
+    })
+
+    // Seed an idle persisted delegation with a remoteSessionId (simulating post-restart state)
+    await repo.putDelegation({
+      id: 'del-cold',
+      parentSessionId: 'p1',
+      harness: 'pi',
+      cwd: workDir,
+      status: 'idle',
+      remoteSessionId: 'remote-123',
+      depth: 1,
+      notifyMode: 'manual',
+      turns: [
+        {
+          turnIndex: 1,
+          sentAt: '2026-12-17T00:00:00.000Z',
+          promptPreview: 'initial',
+          settledAt: '2026-12-17T00:00:01.000Z',
+          ok: true,
+          outputPreview: 'done-1',
+        },
+      ],
+      createdAt: '2026-12-17T00:00:00.000Z',
+      updatedAt: '2026-12-17T00:00:01.000Z',
+    })
+
+    let spawnCount = 0
+    let redundantClosed = 0
+    let releaseLaunches!: () => void
+    const launchGate = new Promise<void>((resolve) => {
+      releaseLaunches = resolve
+    })
+    const liveSends: string[] = []
+    let liveReq: DelegationDriverSpawnRequest | undefined
+
+    const mockDriver: DelegationDriver = {
+      harness: 'pi',
+      async spawn(req): Promise<DelegationSessionHandle> {
+        spawnCount += 1
+        const seq = spawnCount
+        await launchGate
+        if (seq === 1) liveReq = req
+        return {
+          remoteSessionId: 'remote-123',
+          async send(message) {
+            if (seq === 1) liveSends.push(message)
+          },
+          async abort() {},
+          async close() {
+            if (seq === 2) {
+              redundantClosed += 1
+              // Simulate late exit callback from redundant handle — must NOT fail live delegation!
+              req.onExit(0, null, '')
+            }
+          },
+        }
+      },
+    }
+
+    const delegation = new DelegationService({
+      repository: repo,
+      wakeupService: wakeup,
+      fs: fsPort,
+      drivers: [mockDriver],
+      config: { defaultCwd: workDir },
+    })
+    await wakeup.start()
+    await delegation.start()
+
+    try {
+      const s1 = delegation.send({ delegationId: 'del-cold', message: 'msg-1' })
+      const s2 = delegation.send({ delegationId: 'del-cold', message: 'msg-2' })
+      await waitFor(() => spawnCount === 2)
+      releaseLaunches()
+
+      const [r1, r2] = await Promise.all([s1, s2])
+      expect([r1.resumed, r2.resumed].sort()).toEqual([false, true])
+      await waitFor(() => redundantClosed === 1)
+      expect(liveSends).toHaveLength(2)
+      expect(delegation.getDelegation('del-cold')?.status).toBe('running')
+
+      // Live handle settles cleanly even after redundant handle closed
+      liveReq?.onTurnSettled({ ok: true, text: 'cold-resumed-ok' })
+      await waitFor(() => delegation.getDelegation('del-cold')?.status === 'idle')
+      expect(delegation.getDelegation('del-cold')?.lastError).toBeUndefined()
+    } finally {
+      await delegation.dispose()
+      await wakeup.dispose()
+    }
+  })
+
+  it('preserves failed status when child exits during send, serializes concurrent sends, guards prune path traversal, and rejects empty selectors', async () => {
+    const repo = new InMemoryWakeupRepository()
+    const fsPort = new LocalFileSystemPort(join(workDir, 'scripts'))
+    const { dispatcher } = createFakeDispatcher()
+    const wakeup = new WakeupService({
+      repository: repo,
+      runner: new ChildProcessScriptRunner(),
+      streamFactory: new ChildProcessStreamFactory(),
+      dispatcher,
+      fs: fsPort,
+    })
+
+    const observedOrder: string[] = []
+    let releaseFirstSend!: () => void
+    const firstSendGate = new Promise<void>((r) => {
+      releaseFirstSend = r
+    })
+    let callCount = 0
+
+    const mockDriver: DelegationDriver = {
+      harness: 'pi',
+      async spawn(req): Promise<DelegationSessionHandle> {
+        return {
+          remoteSessionId: `sess-${req.delegationId}`,
+          async send(message) {
+            callCount += 1
+            if (message === 'crash-me') {
+              req.onExit(1, null, 'fatal crash')
+              throw new Error('process exited')
+            }
+            if (message === 'slow-1') {
+              observedOrder.push('start:slow-1')
+              await firstSendGate
+              observedOrder.push('end:slow-1')
+              return
+            }
+            observedOrder.push(`send:${message}`)
+          },
+          async abort() {},
+          async close() {},
+        }
+      },
+    }
+
+    const delegation = new DelegationService({
+      repository: repo,
+      wakeupService: wakeup,
+      fs: fsPort,
+      drivers: [mockDriver],
+      config: { defaultCwd: workDir, outputsDir: join(workDir, 'delegations') },
+    })
+    await wakeup.start()
+    await delegation.start()
+
+    try {
+      // 1. Concurrent send() calls serialize in commit order via sendQueue
+      const spawned = await delegation.spawn({
+        parentSessionId: 'p1',
+        harness: 'pi',
+        prompt: 'init',
+        notify: 'manual',
+      })
+      const p1 = delegation.send({ delegationId: spawned.delegationId, message: 'slow-1' })
+      const p2 = delegation.send({ delegationId: spawned.delegationId, message: 'after-1' })
+      await waitFor(() => observedOrder.includes('start:slow-1'))
+      expect(observedOrder).toEqual(['send:init', 'start:slow-1'])
+      releaseFirstSend()
+      await Promise.all([p1, p2])
+      expect(observedOrder).toEqual(['send:init', 'start:slow-1', 'end:slow-1', 'send:after-1'])
+
+      // 2. Child crash during send() preserves status='failed' (never overwritten back to 'idle')
+      await expect(
+        delegation.send({ delegationId: spawned.delegationId, message: 'crash-me' }),
+      ).rejects.toThrow('process exited')
+      expect(delegation.getDelegation(spawned.delegationId)?.status).toBe('failed')
+
+      // 3. prune() refuses to delete outputFilePath outside outputsDir
+      const outsideFile = join(workDir, 'outside-secret.txt')
+      await writeFile(outsideFile, 'do-not-delete', 'utf8')
+      const nowIso = new Date().toISOString()
+      await repo.putDelegation({
+        id: 'del-traversal',
+        parentSessionId: 'p1',
+        harness: 'pi',
+        cwd: workDir,
+        status: 'closed',
+        depth: 1,
+        notifyMode: 'manual',
+        turns: [
+          {
+            turnIndex: 1,
+            sentAt: nowIso,
+            promptPreview: 'p',
+            settledAt: nowIso,
+            ok: true,
+            outputPreview: 'x',
+            outputFilePath: outsideFile,
+          },
+        ],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      })
+      const pruned = await delegation.prune({ delegationIds: ['del-traversal'] })
+      expect(pruned.prunedIds).toEqual(['del-traversal'])
+      expect(pruned.removedOutputFiles).toBe(0)
+      expect(await fsPort.exists(outsideFile)).toBe(true)
+
+      // 4. wait() on nonexistent group returns settled: false (not false positive settled: true)
+      const waitMissing = await delegation.wait({ groupId: 'no-such-group', parentSessionId: 'p1' })
+      expect(waitMissing).toEqual({ settled: false, timedOut: false, delegations: [] })
+
+      // 5. delegate_manage rejects empty/whitespace delegationId on prune instead of mass-pruning
+      const manageTool = createDelegationToolSpecs(delegation).find(
+        (t) => t.name === 'delegate_manage',
+      )
+      await expect(
+        manageTool?.execute({ action: 'prune', delegationId: '   ' }, { sessionId: 'p1' }),
+      ).rejects.toThrow(/non-empty string/)
+      expect(callCount).toBeGreaterThanOrEqual(4)
+    } finally {
+      await delegation.dispose()
+      await wakeup.dispose()
+    }
   })
 })
