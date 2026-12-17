@@ -2,7 +2,7 @@
 
 ## 目标与核心理念
 
-让 DSH 中的 Agent 能够通过**可复用、可持久化的脚本**持续推进长程工作，同时彻底扭转传统事件驱动的中断模型：
+让各宿主（`dsh`、`pi`、`agy`、`codex`）中的 Agent 能够通过**可复用、可持久化的脚本**持续推进长程工作，同时彻底扭转传统事件驱动的中断模型：
 
 1. **唯一硬约束**：外部通讯平台（如 QQ 等，由 `qq-cli` 等本地基建 CLI 接入）只能提供或注入上下文，**绝不能直接触发 Agent Followup**。Followup 在且仅在 Agent 自己预设的规则判定满足时触发。
 2. **最大自由度**：
@@ -14,7 +14,7 @@
 
 ### 1. 脚本资产（Reusable Scripts）
 
-脚本以透明文件持久化落盘，**存放路径完全由 Agent 自主决定**（项目内目录、个人长期脚本库或任意合法路径均可）；仅当 Agent 通过工具保存脚本且省略路径时，才写入插件默认目录（如 `$DSH_PROFILE_DIR` 下的缺省位置）。插件在 `ctx.storageDomain` 中只保存轻量元数据注册表（`scriptId` → `path` / `command`、描述、标签、参数说明），不锁死脚本源码位置：
+脚本以透明文件持久化落盘，**存放路径完全由 Agent 自主决定**（项目内目录、个人长期脚本库或任意合法路径均可）；仅当 Agent 通过工具保存脚本且省略路径时，才写入各宿主插件默认数据目录（如 DSH `$DSH_PROFILE_DIR`、AGY `$PLUGIN_DATA` / `~/.gemini/noema-wakeup`、Pi `~/.pi/agent/noema-wakeup`、Codex `~/.noema-wakeup/codex` 下的 `scripts/`）。插件只在运行态仓储（DSH `ctx.storageDomain`；Pi / AGY / Codex `JsonFileWakeupRepository`）中保存轻量元数据注册表（`scriptId` → `path` / `command`、描述、标签、参数说明），不锁死脚本源码位置：
 
 - **规则脚本（Trigger Script）**：决定是否唤醒、执行什么动作（`noop` / `stage` / `inject` / `followup` / `steer`）、更新哪些持久化状态，以及何时再次运行。
 - **上下文脚本（Context Script）**：负责采集并构造拟注入给 Agent 的上下文（例如调用 `qq-cli` 拉取群聊片段、`himalaya message read` 读取命中的邮件正文、或读取项目状态）。可独立注册并在多条规则间复用。
@@ -30,12 +30,12 @@
 
 ### 3. 规则实例（Persistent Rule Binding）
 
-每条持久化规则记录保存在 DSH `ctx.storageDomain` 中，进程重启后自动恢复：
+每条持久化规则记录保存在宿主仓储中（DSH `ctx.storageDomain`；Pi / AGY / Codex `JsonFileWakeupRepository`），进程重启后自动恢复：
 
 - `id`：规则唯一标识。
 - `name` / `description`：人类与 Agent 可读的用途说明。
 - `enabled`：启用状态（`active` / `paused` / `completed`）。
-- `target`：目标 Session 策略。默认绑定创建该规则的当前 Session（`{ kind: 'session', sessionId }`），同时支持显式指定其他已有 Session ID 或 `{ kind: 'new' }`（每次唤醒新建 Session，复用 DSH `sessionController` 能力）。
+- `target`：目标 Session 策略。默认绑定创建该规则的当前 Session（`{ kind: 'session', sessionId }`），同时支持显式指定其他已有 Session ID 或 `{ kind: 'new' }`（每次唤醒新建 Session；DSH 走 `sessionController`，AGY App Sidecar 走 `agentapi new-conversation`，Pi / Codex 单会话扩展暂不支持 `kind: 'new'`）。
 - `trigger`：指向可复用规则脚本的引用（脚本 ID、路径或直接命令）及该实例绑定的 `params`（任意 JSON，便于同一份脚本以不同参数复用，如不同 QQ 群号、邮箱账号或关键词）。
 - `contextProviders`（可选）：一组可复用上下文脚本引用及参数；仅在规则决定注入或唤醒时按需延迟执行（Lazy Materialization），`noop` 时零开销。
 - `drivers`：允许触发该规则脚本评估的驱动集合（可组合）：
@@ -93,26 +93,30 @@ interface WakeupScriptDecision {
 
 ## 动作语义与上下文注入流程
 
-| `action` | 是否唤醒 Agent | DSH 宿主行为 |
+| `action` | 是否唤醒 Agent | 宿主动作语义 |
 | --- | --- | --- |
 | `noop` | 否 | 仅持久化 `nextState` 与动态调度时间，零 Token 消耗。 |
 | `stage` | 否 | 将本次构造的上下文写入持久化暂存区（Staged Context Buffer），不打扰运行中或休眠中的 Agent；待后续某条规则触发 `followup` 时一并折叠注入。 |
-| `inject` | 否 | 若目标 Agent 当前在线，调用 `agent.inject()` 写入 `next-step` 供下一推理步参考；若目标 Agent 未激活，自动降级为 `stage` 暂存（避免为不唤醒的上下文强行加载 Session）。 |
-| `followup` | **是** | 1) 按需执行关联的 Context Scripts 延迟物化上下文；2) 合并本次上下文与待消费的 `staged` 上下文；3) 附带唤醒元信息（`ruleId`、`triggerKind`、原因）；4) 目标 Session 若未激活则通过 `sessionController.resolveAgent()` 恢复；5) 调用 `agent.followup()` 唤醒并开启新 turn。 |
-| `steer` | **是** | 同 `followup` 组装上下文与恢复逻辑，最终调用 `agent.steer()`（运行中在下一 step 介入，休眠时直接唤醒）。 |
+| `inject` | 否 | 若目标会话支持非唤醒注入（DSH `agent.inject()`、Pi `sendMessage({ triggerTurn: false })`、AGY `PreInvocation` Hook、Codex `UserPromptSubmit` Hook），供下一推理步或下一轮参考；若目标 Agent 未激活或不支持直注，自动降级为 `stage` 暂存（避免为不唤醒的上下文强行加载 Session）。 |
+| `followup` | **是** | 1) 按需执行关联的 Context Scripts 延迟物化上下文；2) 合并本次上下文与待消费的 `staged` 上下文；3) 附带唤醒元信息（`ruleId`、`triggerKind`、原因）；4) 目标 Session 若未激活则按宿主能力恢复并唤醒开启新 turn。 |
+| `steer` | **是** | 同 `followup` 组装上下文与恢复逻辑，调用宿主 `steer` 原语（运行中在下一 step 边界介入，休眠时直接唤醒；不支持异步 mid-step steer 的宿主如 AGY / Codex 退化为排队唤醒）。 |
 
-**防重入约定**：同一目标 Session 上，若该规则触发的上一轮尚未结束（参考 `dsh-schedule` 槽位机制，以 durable `turn/end` 为准），默认等待其收敛后再派发新的 `followup`，避免同一规则在 Agent 处理中重复堆叠唤醒（`steer` 除外）。
+> **各宿主唤醒派发差异**：DSH 与 Pi 支持同进程内直调 `agent.followup()` / `pi.sendUserMessage()`；Codex 走独立常驻 daemon + `codex queue --resume` 及 `Stop` Hook；AGY App Sidecar 走 `agentapi`，而 `agy` CLI 因 MCP 子进程隔离缺少 `ANTIGRAVITY_LS_ADDRESS`，仅支持 `PreInvocation` `inject` 与单次 `Stop` Hook `turn_end` 内联续跑（详见 [cross-harness-runtime.md](../evidence/cross-harness-runtime.md)）。
+
+**防重入约定**：同一目标 Session 上，若该规则触发的上一轮尚未结束（以宿主 turn 结束信号为准：DSH `turn/end`、Pi `agent_end`、AGY / Codex `Stop` Hook），默认等待其收敛后再派发新的 `followup`，避免同一规则在 Agent 处理中重复堆叠唤醒（`steer` 除外）。
 
 ## Agent 工具面（最小必要原语）
 
-遵循 DSH `tool-design.md` 原则（最小上下文、行为导向、有界输出、支持试跑）：
+遵循「最小上下文、行为导向、有界输出、支持试跑」设计原则，核心暴露 6 个唤醒工具（另配合 3 个跨 Harness 委派工具 `delegate_spawn` / `delegate_send` / `delegate_manage`，详见 [002-cross-harness-delegation.md](../proposals/002-cross-harness-delegation.md)）：
 
 - `wakeup_script_manage`：注册/保存（支持自定义任意路径或省略路径落盘默认目录）、列出、读取或删除可复用脚本资产元数据。
 - `wakeup_source_manage`：创建、更新、列出、启停或删除通用托管流源（Managed Stream Source，`ndjson`/`line`）。
 - `wakeup_rule_put`：创建或更新持久化规则绑定（驱动、脚本引用、参数、初始 state、目标 Session、可选限制）。
-- `wakeup_rule_list` / `wakeup_rule_get`：查看规则摘要、当前持久化 `state`、暂存上下文条数及最近一次评估结果。
+- `wakeup_rule_list`：列出全部规则，或传入可选 `id` 查看单条规则详情（含持久化 `state`、暂存上下文条数及最近一次评估结果）。
 - `wakeup_rule_control`：暂停、恢复、删除规则，或手动触发一次评估。
 - `wakeup_rule_test`：**Dry-run 试跑**——真实执行一次规则脚本与关联上下文脚本，返回解析后的 `decision`、拟注入上下文预览、耗时与 `stderr`，但**不发送 `followup`/`inject`、不覆盖真实 `state`**。
+
+> **实现与规范差异（已知待办）**：当前工具实现仅对单次委派输出超过 4 KiB 做了落盘截断，其余返回体尚未完全落实「最小上下文、有界输出」——`delegate_manage(action: "list")` 返回全量历史记录及完整 `turns[]` 预览、`wakeup_rule_list` 默认包含全部 `completed` 规则、`close`/`abort` 回传整条记录、`read_output` 整文件全量读取，且各宿主普遍使用 Pretty JSON 序列化。详细改造项见 [context-and-agy-efficiency.md](../todos/context-and-agy-efficiency.md)。
 
 ## 验收标准
 
