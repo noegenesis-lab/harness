@@ -116,7 +116,7 @@ interface WakeupScriptDecision {
 - `wakeup_rule_control`：暂停、恢复、删除规则，或手动触发一次评估。
 - `wakeup_rule_test`：**Dry-run 试跑**——真实执行一次规则脚本与关联上下文脚本，返回解析后的 `decision`、拟注入上下文预览、耗时与 `stderr`，但**不发送 `followup`/`inject`、不覆盖真实 `state`**。
 
-> **实现与规范差异（已知待办）**：当前工具实现仅对单次委派输出超过 4 KiB 做了落盘截断，其余返回体尚未完全落实「最小上下文、有界输出」——`delegate_manage(action: "list")` 返回全量历史记录及完整 `turns[]` 预览、`wakeup_rule_list` 默认包含全部 `completed` 规则、`close`/`abort` 回传整条记录、`read_output` 整文件全量读取，且各宿主普遍使用 Pretty JSON 序列化。详细改造项见 [context-and-agy-efficiency.md](../todos/context-and-agy-efficiency.md)。
+> **最小上下文与有界输出落地情况**：`delegate_manage(action: "list")` 与 `wakeup_rule_list` 默认返回轻量摘要并收敛作用域/已结束记录；`close`/`cancel`/`abort` 返回轻量回执并支持批量关闭与 `prune` 清理；`read_output` 支持 `offset`/`maxChars`/`tail` 有界分页；`wakeup_rule_test` 去除了上下文重复输出；`delegation_notify` 默认裁剪短预览并提示按需分段读取；四套宿主适配器统一使用紧凑 `JSON.stringify`。剩余待推进项见 [context-and-agy-efficiency.md](../todos/context-and-agy-efficiency.md)。
 
 ## 验收标准
 
