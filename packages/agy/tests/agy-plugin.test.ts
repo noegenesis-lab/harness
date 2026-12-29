@@ -1,10 +1,11 @@
 import { existsSync } from 'node:fs'
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   type AgentApiClient,
+  AgySessionDispatcher,
   CliAgentApiClient,
   resolveAgentApiBin,
 } from '../src/agy-dispatcher.js'
@@ -1069,5 +1070,56 @@ process.exit(0)
     } finally {
       await sidecar.stop()
     }
+  })
+
+  it('accepts agy executable in ANTIGRAVITY_AGENTAPI_EXE and prepends the agentapi subcommand', async () => {
+    const invocationsLog = join(workDir, 'agy-subcommand-calls.jsonl')
+    const fakeAgyDir = join(workDir, 'fake-agy-bin')
+    await mkdir(fakeAgyDir, { recursive: true })
+    const fakeAgy = join(fakeAgyDir, 'agy')
+    await writeFile(
+      fakeAgy,
+      `#!/usr/bin/env node
+import { appendFileSync } from 'node:fs'
+appendFileSync(${JSON.stringify(invocationsLog)}, JSON.stringify(process.argv.slice(2)) + '\\n', 'utf8')
+console.log('conv-agy-new-123')
+process.exit(0)
+`,
+      'utf8',
+    )
+    await chmod(fakeAgy, 0o755)
+
+    const dispatcher = new AgySessionDispatcher(
+      new CliAgentApiClient(undefined, {
+        timeoutMs: 5_000,
+        env: { PATH: process.env.PATH },
+        credentialsProvider: (convId) => dispatcher.getSessionCredentials(convId),
+      }),
+    )
+    dispatcher.registerSessionCredentials('conv-agy-exe', {
+      lsAddress: '127.0.0.1:43001',
+      csrfToken: 'secret-agy-token',
+      agentApiExe: fakeAgy,
+    })
+
+    await dispatcher.wakeup({ kind: 'session', sessionId: 'conv-agy-exe' }, 'followup', 'hello', {
+      ruleId: 'r-agy-exe',
+      ruleName: 'AGY Exe',
+      triggerKind: 'timer',
+    })
+    await dispatcher.wakeup({ kind: 'new' }, 'followup', 'start new', {
+      ruleId: 'r-agy-new',
+      ruleName: 'AGY New',
+      triggerKind: 'timer',
+    })
+
+    const calls = (await readFile(invocationsLog, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as string[])
+    expect(calls).toEqual([
+      ['agentapi', 'send-message', 'conv-agy-exe', 'hello'],
+      ['agentapi', 'new-conversation', 'start new'],
+    ])
   })
 })

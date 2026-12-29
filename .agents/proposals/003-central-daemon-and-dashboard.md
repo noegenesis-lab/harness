@@ -49,6 +49,6 @@
 
 ## 3. 建议分阶段落地顺序
 
-1. **Phase 1 — 核心止血与契约补全**：工具输出瘦身、拆锁快关闭及 `packages/agy` Hook LS 凭据内存注册已落地；剩余需补齐血缘与遥测字段预留（`rootRunId`、`parentDelegationId`、`TurnMetrics`）并完成空闲 `agy CLI` 真机唤醒复核（见 [context-and-agy-efficiency.md](../todos/context-and-agy-efficiency.md)）。
+1. **Phase 1 — 核心止血与契约补全**：工具输出瘦身、拆锁快关闭及 `packages/agy` Hook LS 凭据内存注册与空闲 `agy CLI` 真机唤醒复核均已落地；剩余需补齐血缘与遥测字段预留（`rootRunId`、`parentDelegationId`、`TurnMetrics`）。
 2. **Phase 2 — 中心 Daemon 与多级递归**：新增 `packages/daemon`（单实例 CLI + SQLite + HTTP/SSE + `{ kind: 'delegation' }` 路由），迁移薄宿主接入并实测 `L0 → L1 → L2` 树形协作。
 3. **Phase 3 — Agent 大盘前端**：挂载基于 HTTP + SSE/WS 的 DAG 工作关系图与数据报表视图，支持人工干预（`steer` / `abort` / 级联 `cancel`）。

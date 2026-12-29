@@ -71,8 +71,21 @@ function parseTrustedAgentApiExe(value: unknown): string | undefined {
   const normalized = normalizeCredentialField(value)
   if (normalized === undefined || !isAbsolute(normalized)) return undefined
   const base = basename(normalized).toLowerCase()
-  if (base !== 'agentapi' && base !== 'agentapi.exe') return undefined
+  if (base !== 'agentapi' && base !== 'agentapi.exe' && base !== 'agy' && base !== 'agy.exe') {
+    return undefined
+  }
   return normalized
+}
+
+function buildAgentApiArgs(
+  agentApiBin: string,
+  subcommandArgs: readonly string[],
+): readonly string[] {
+  const base = basename(agentApiBin).toLowerCase()
+  if (base === 'agy' || base === 'agy.exe') {
+    return ['agentapi', ...subcommandArgs]
+  }
+  return subcommandArgs
 }
 
 function normalizeSessionCredentials(
@@ -312,7 +325,7 @@ export class CliAgentApiClient implements AgentApiClient {
     const agentApiBin = resolveAgentApiBin(this.explicitBin, effectiveEnv)
     const res = await runCommandCapture(
       agentApiBin,
-      ['send-message', conversationId, prompt],
+      buildAgentApiArgs(agentApiBin, ['send-message', conversationId, prompt]),
       this.timeoutMs,
       effectiveEnv,
     )
@@ -335,7 +348,7 @@ export class CliAgentApiClient implements AgentApiClient {
     const agentApiBin = resolveAgentApiBin(this.explicitBin, effectiveEnv)
     const res = await runCommandCapture(
       agentApiBin,
-      ['new-conversation', prompt],
+      buildAgentApiArgs(agentApiBin, ['new-conversation', prompt]),
       this.timeoutMs,
       effectiveEnv,
     )

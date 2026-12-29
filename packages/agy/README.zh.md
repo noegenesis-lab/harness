@@ -11,8 +11,9 @@
 - **Sidecar 守护进程**（`sidecars/wakeup-daemon/sidecar.json`）：在 **Antigravity App** 中由宿主自动拉起并维护生命周期，承载规则调度器、托管前台流源（`ndjson`/`line`）、原子 JSON 持久化状态（`$PLUGIN_DATA/state.json`）及本地 Unix Socket（`$PLUGIN_DATA/wakeup.sock`）。
 - **MCP Server + 内嵌守护回退**（`mcp_config.json`）：通过 stdio 向智能体暴露全部 9 个工具（6 个 `wakeup_*` + 3 个 `delegate_*`），优先经本地 IPC 转发给外部 Sidecar。在 **`agy` CLI**（不自动托管插件 Sidecar）中，MCP Server 启动后检测到无外部 Sidecar 时会自动在进程内拉起常驻守护与 `wakeup.sock`，让定时巡检、托管流源、跨 Harness 子 Agent 委派与 Hooks 开箱即用。
 - **Hooks**（`hooks.json`）：
-  - `PreInvocation`：自动记录当前活跃会话 ID，并在下次模型推理前拉取守护进程中排队的非唤醒 `inject` 上下文，通过 `injectSteps` 注入。
-  - `Stop`：在回合结束前触发 `turn_end` 规则评估，命中且非用户主动取消时直接返回 `{ "decision": "continue", "reason": "..." }` 实现同轮续跑。
+  - `SessionStart`：登记当前活跃会话 ID，并将按会话隔离的 LS 凭据纯内存同步至守护进程。
+  - `PreInvocation`：自动记录当前活跃会话 ID 并刷新内存 LS 凭据，在下次模型推理前拉取守护进程中排队的非唤醒 `inject` 上下文，通过 `injectSteps` 注入。
+  - `Stop`：刷新内存 LS 凭据并在回合结束前触发 `turn_end` 规则评估，命中且非用户主动取消时直接返回 `{ "decision": "continue", "reason": "..." }` 实现同轮续跑。
 - **后台唤醒（`agentapi`）**：在 **Antigravity App Sidecar** 环境中（由宿主注入 `ANTIGRAVITY_LS_ADDRESS`），当定时或流源规则在空闲态触发 `followup` / `steer` 时，守护进程调用 `agentapi send-message` 唤醒指定会话，或调用 `agentapi new-conversation` 新建会话处理。
 
 ## Antigravity App 与 `agy` CLI 能力对照
@@ -24,7 +25,7 @@
 | 定时、Cron 与托管流源（`noop` / `stage` / `inject`） | 支持 | 支持（CLI 会话存活期间） |
 | 非唤醒上下文注入（`PreInvocation` Hook） | 支持 | 支持 |
 | 回合结束自主续跑（`turn_end` + `Stop` Hook） | 支持 | 支持 |
-| 空闲态后台主动唤醒（`agentapi`） | 支持 | 不支持（`agy` CLI 对 MCP 子进程隔离 `ANTIGRAVITY_LS_ADDRESS`） |
+| 空闲态后台主动唤醒（`agentapi`） | 支持 | 支持（CLI 会话存活期间通过 Hook 纯内存同步的 LS 凭据调用 `agentapi`；无凭据或失败时自动降级进 `PreInvocation` 队列） |
 
 ## 安装与启用
 

@@ -55,10 +55,10 @@
     - **`run_command`（Agent 执行的 Shell 命令）**：**包含** `ANTIGRAVITY_LS_ADDRESS`、`ANTIGRAVITY_CSRF_TOKEN`、`ANTIGRAVITY_CONVERSATION_ID`、`ANTIGRAVITY_AGENTAPI_EXE`、`ANTIGRAVITY_PROJECT_ID`；但默认运行在终端沙盒内，阻止访问本地回环 HTTP 端口与工作区 / `/tmp` 之外的 Unix Socket（如 `$PLUGIN_DATA/wakeup.sock`，实测 `connect EPERM`），需 `BypassSandbox` 经用户审批才能直连。
     - **stdio MCP Server 子进程（Embedded Daemon 所在进程）**：**不包含** `ANTIGRAVITY_LS_ADDRESS` / `ANTIGRAVITY_CSRF_TOKEN`（仅收到 `PLUGIN_ROOT`、`PLUGIN_DATA` 及 `mcp_config.json` 显式声明的 `env`），因此由它拉起的 `agentapi` 与 `delegate_spawn` 子 Agent 进程也均无这些变量，调用 `agentapi send-message` 时必然报错 `ANTIGRAVITY_LS_ADDRESS is not set`。
     - **命令 Hook 进程（`SessionStart` / `PreInvocation` / `Stop`）**：已通过临时工作区 `.agents/hooks.json` 在 `agy -p` 实测确认——三类 Hook **均完整继承** `ANTIGRAVITY_LS_ADDRESS`、`ANTIGRAVITY_CSRF_TOKEN`、`ANTIGRAVITY_AGENTAPI_EXE`、`ANTIGRAVITY_CONVERSATION_ID`、`ANTIGRAVITY_PROJECT_ID`、`ANTIGRAVITY_APP_DATA_DIR`、`ANTIGRAVITY_TRAJECTORY_ID` 等全部 `ANTIGRAVITY_*` 变量（插件 Hook 另按文档注入 `PLUGIN_ROOT` / `PLUGIN_DATA`），且**不受终端沙盒阻断**，可直接连通插件 `wakeup.sock`（`health` 探测实测成功）。
+  - **后台唤醒真机实测（`agy` `1.6.4`）**：在隔离临时 `NOEMA_WAKEUP_DATA_DIR` 下以剥离全部 `ANTIGRAVITY_*` / `AGENTAPI_BIN` 的 daemon 启动，经 `agy --input-format stream-json --output-format stream-json --print=""` 执行第 1 轮后，Hooks 依次触发 `session-start` → `pre-invocation` → `stop` 并将凭据纯内存同步给 daemon（`agentApiAvailable` 从 `false` 变为 `true`，`state.json` 零明文凭据落盘）。随后对空闲会话触发 `followup`（`run_now` 返回 `wokeUp: true`），观测到 Hook 计数从 `3` 增至 `5`（再次执行 `pre-invocation` → `stop`），证实后台 `agentapi send-message` 可真实唤醒空闲 `agy CLI` 会话。另实测 `agy` `1.6.4` 中 `ANTIGRAVITY_AGENTAPI_EXE` 指向 `agy` 主二进制本身（basename 为 `agy` 而非 `agentapi`），而 `~/.gemini/antigravity-cli/bin/agentapi` 为包装 `exec ".../agy" agentapi "$@"` 的 shell shim；`CliAgentApiClient` 现已同时信任 `agy`/`agy.exe` 并在直调时自动前置 `agentapi` 子命令。
   - **Hooks 契约约束**：`PreInvocation` Hook 在**每次模型调用前**同步冷启执行（一轮多次工具调用会触发多次，`invocationNum` 为 `0, 1, 2...`）；`Stop` Hook 在由 `Stop` 强制续跑后的下一次停止时会携带 `continuationActive: true`（直至下一条用户消息才重置），且所有 Hook 均同步阻塞 Agent 主循环。
 - **待联调重验项**：
   - `agy acp --stdio` 已完成 `initialize` 与 `session/new` 路由核对；真实模型调用下的 `session/update` 细粒度事件与 `session/request_permission` 需在非沙盒 live 联调时复核。
-  - Hook 到 daemon 的纯内存 LS 凭据同步与 mock 集成测试已落地，但尚未在非沙盒真机上实测后台 `agentapi send-message` 对空闲 `agy CLI` 会话的端到端唤醒表现。
 
 ### 3. DeepSeek Harness (`dsh`)
 

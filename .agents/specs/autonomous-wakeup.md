@@ -101,7 +101,7 @@ interface WakeupScriptDecision {
 | `followup` | **是** | 1) 按需执行关联的 Context Scripts 延迟物化上下文；2) 合并本次上下文与待消费的 `staged` 上下文；3) 附带唤醒元信息（`ruleId`、`triggerKind`、原因）；4) 目标 Session 若未激活则按宿主能力恢复并唤醒开启新 turn。 |
 | `steer` | **是** | 同 `followup` 组装上下文与恢复逻辑，调用宿主 `steer` 原语（运行中在下一 step 边界介入，休眠时直接唤醒；不支持异步 mid-step steer 的宿主如 AGY / Codex 退化为排队唤醒）。 |
 
-> **各宿主唤醒派发差异**：DSH 与 Pi 支持同进程内直调 `agent.followup()` / `pi.sendUserMessage()`；Codex 走独立常驻 daemon + `codex queue --resume` 及 `Stop` Hook；AGY App Sidecar 直接使用 `agentapi`，而 `agy` CLI 的 MCP 子进程缺少 `ANTIGRAVITY_LS_ADDRESS`，目前通过 `SessionStart`/`PreInvocation`/`Stop` Hook 将按会话隔离的 LS 凭据纯内存同步给 daemon（无可用凭据或确定性发送失败时自动降级进 `PreInvocation` 队列，真实空闲 CLI 后台唤醒待非沙盒复核，详见 [cross-harness-runtime.md](../evidence/cross-harness-runtime.md)）。
+> **各宿主唤醒派发差异**：DSH 与 Pi 支持同进程内直调 `agent.followup()` / `pi.sendUserMessage()`；Codex 走独立常驻 daemon + `codex queue --resume` 及 `Stop` Hook；AGY App Sidecar 直接使用 `agentapi`，而 `agy` CLI 的 MCP 子进程缺少 `ANTIGRAVITY_LS_ADDRESS`，目前通过 `SessionStart`/`PreInvocation`/`Stop` Hook 将按会话隔离的 LS 凭据纯内存同步给 daemon（已于 `agy` `1.6.4` 真机实测唤醒空闲会话成功；无可用凭据或确定性发送失败时自动降级进 `PreInvocation` 队列，详见 [cross-harness-runtime.md](../evidence/cross-harness-runtime.md)）。
 
 **防重入约定**：同一目标 Session 上，若该规则触发的上一轮尚未结束（以宿主 turn 结束信号为准：DSH `turn/end`、Pi `agent_end`、AGY / Codex `Stop` Hook），默认等待其收敛后再派发新的 `followup`，避免同一规则在 Agent 处理中重复堆叠唤醒（`steer` 除外）。
 
