@@ -275,6 +275,29 @@ export interface DelegationRecord {
   readonly updatedAt: string
 }
 
+export interface DelegationSummary {
+  readonly id: string
+  readonly name?: string
+  readonly groupId?: string
+  readonly harness: DelegationHarness
+  readonly status: DelegationStatus
+  readonly turnCount: number
+  readonly lastTurnOk?: boolean
+  readonly updatedAt: string
+  readonly lastError?: string
+}
+
+export interface DelegationReceipt {
+  readonly id: string
+  readonly status: DelegationStatus
+  readonly harness: DelegationHarness
+  readonly turnCount: number
+  readonly updatedAt: string
+  readonly name?: string
+  readonly groupId?: string
+  readonly lastError?: string
+}
+
 export interface WakeupPluginConfig {
   readonly paused?: boolean
   readonly defaultTimeoutMs?: number
@@ -287,3 +310,5 @@ export interface WakeupPluginConfig {
 export const DEFAULT_TIMEOUT_MS = 30_000
 export const DEFAULT_MAX_STDOUT_BYTES = 1_048_576
 export const DEFAULT_DELEGATION_PREVIEW_CHARS = 4_096
+export const DEFAULT_DELEGATION_NOTIFY_PREVIEW_CHARS = 600
+export const DEFAULT_READ_OUTPUT_MAX_CHARS = 16_384

@@ -66,9 +66,13 @@ describe('@noegenesis/harness-codex host', () => {
     const list = await host.handleMessage({ id: 1, method: 'tools/list' })
     expect(list).toMatchObject({ result: { tools: { length: 9 } } })
 
-    expect(await call('delegate_manage', { action: 'list' })).toMatchObject({
-      result: { content: [{ text: expect.stringContaining('codex') }] },
-    })
+    const manageListResp = (await call('delegate_manage', { action: 'list' })) as {
+      result?: { content?: Array<{ text?: string }> }
+    }
+    const manageListText = manageListResp.result?.content?.[0]?.text ?? ''
+    expect(manageListText).toContain('codex')
+    expect(manageListText).toBe(JSON.stringify(JSON.parse(manageListText)))
+    expect(manageListText).not.toContain('\n  ')
 
     await call('wakeup_rule_put', rule('followup'), { threadId: 'first' })
     // Empty threadId should fall back cleanly to x-codex-turn-metadata.thread_id

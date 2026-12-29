@@ -20,7 +20,11 @@ import {
   type DelegationWakeupHost,
   groupCoordinationKey,
 } from './delegation-notifications.js'
-import { DelegationOutputStore, type ReadDelegationOutputResult } from './delegation-output.js'
+import {
+  DelegationOutputStore,
+  type ReadDelegationOutputOptions,
+  type ReadDelegationOutputResult,
+} from './delegation-output.js'
 import type {
   DelegationDriver,
   DelegationSessionHandle,
@@ -36,9 +40,14 @@ import {
   systemClock,
 } from './ports.js'
 
-export type { ReadDelegationOutputResult } from './delegation-output.js'
+export type {
+  ReadDelegationOutputOptions,
+  ReadDelegationOutputResult,
+} from './delegation-output.js'
 
 const MAX_PROMPT_PREVIEW_CHARS = 512
+const DEFAULT_WAIT_TIMEOUT_MS = 10_000
+const MAX_WAIT_TIMEOUT_MS = 30_000
 
 export interface DelegationServiceConfig {
   /** Maximum characters stored inline in turn `outputPreview` before spilling to disk. */
@@ -103,6 +112,45 @@ export interface SendDelegationResult {
   readonly remoteSessionId?: string
 }
 
+export interface CloseManyDelegationsRequest {
+  readonly delegationIds?: readonly string[]
+  readonly groupId?: string
+  readonly parentSessionId?: string
+}
+
+export interface CloseManyDelegationsResult {
+  readonly delegations: readonly DelegationRecord[]
+  readonly errors: readonly { readonly delegationId: string; readonly error: string }[]
+}
+
+export interface PruneDelegationsRequest {
+  readonly delegationIds?: readonly string[]
+  readonly groupId?: string
+  readonly parentSessionId?: string
+  readonly includeFailed?: boolean
+  readonly olderThanMs?: number
+}
+
+export interface PruneDelegationsResult {
+  readonly prunedIds: readonly string[]
+  readonly removedOutputFiles: number
+}
+
+export interface WaitDelegationRequest {
+  readonly delegationId?: string
+  readonly groupId?: string
+  readonly parentSessionId?: string
+  readonly waitFor?: 'any' | 'all'
+  readonly timeoutMs?: number
+  readonly signal?: AbortSignal
+}
+
+export interface WaitDelegationResult {
+  readonly settled: boolean
+  readonly timedOut: boolean
+  readonly delegations: readonly DelegationRecord[]
+}
+
 function sanitizeFragment(raw: string): string {
   const cleaned = raw
     .trim()
@@ -127,8 +175,11 @@ export class DelegationService {
   private readonly outputStore: DelegationOutputStore
   private readonly driverMap = new Map<DelegationHarness, DelegationDriver>()
   private readonly handles = new Map<string, DelegationSessionHandle>()
-  private readonly closingIds = new Set<string>()
+  private readonly closingHandles = new WeakSet<DelegationSessionHandle>()
+  private readonly pendingReaps = new Set<Promise<void>>()
+  private readonly waiters = new Set<() => void>()
   private readonly mutations = new KeyedQueue()
+  private readonly sendQueue = new KeyedQueue()
   private started = false
   private disposed = false
 
@@ -192,22 +243,15 @@ export class DelegationService {
   async dispose(): Promise<void> {
     if (this.disposed) return
     this.disposed = true
+    this.notifyWaiters()
     const entries = [...this.handles.entries()]
     this.handles.clear()
-    await Promise.allSettled(
-      entries.map(async ([id, handle]) => {
-        this.closingIds.add(id)
-        try {
-          await handle.close()
-        } catch (error: unknown) {
-          this.logger.warn(
-            `Failed to close delegation "${id}" on dispose: ${error instanceof Error ? error.message : String(error)}`,
-          )
-        } finally {
-          this.closingIds.delete(id)
-        }
-      }),
-    )
+    for (const [id, handle] of entries) {
+      this.scheduleReap(id, handle)
+    }
+    while (this.pendingReaps.size > 0) {
+      await Promise.allSettled([...this.pendingReaps])
+    }
   }
 
   listDelegations(filter?: {
@@ -331,7 +375,7 @@ export class DelegationService {
         throw new Error('DelegationService is disposed')
       }
 
-      const latest = await this.withDelegationLock(id, async () => {
+      const registered = await this.withDelegationLock(id, async () => {
         const currentAfterLaunch = this.deps.repository.getDelegation(id)
         if (
           this.disposed ||
@@ -339,11 +383,10 @@ export class DelegationService {
           currentAfterLaunch.status === 'closed' ||
           currentAfterLaunch.status === 'cancelled'
         ) {
-          await this.closeHandleSilently(id, handle)
           const reason = this.disposed
             ? 'DelegationService is disposed'
             : `Delegation "${id}" was ${currentAfterLaunch?.status ?? 'removed'} during startup`
-          throw new Error(reason)
+          return { ok: false as const, reason }
         }
         this.handles.set(id, handle)
 
@@ -355,10 +398,20 @@ export class DelegationService {
           ...(remoteSessionId === undefined ? {} : { remoteSessionId }),
         }
         await this.deps.repository.putDelegation(runningRecord)
-        await handle.send(req.prompt, 'prompt')
-        return this.deps.repository.getDelegation(id) ?? runningRecord
+        // Enqueue initial prompt onto per-delegation sendQueue while inside the lock
+        // so turn delivery order matches turn commit order without holding mutation locks.
+        const sendTask = this.enqueueHandleSend(id, handle, req.prompt, 'prompt')
+        return { ok: true as const, record: runningRecord, sendTask }
       })
 
+      if (!registered.ok) {
+        await this.closeHandleSilently(id, handle)
+        throw new Error(registered.reason)
+      }
+
+      await registered.sendTask
+
+      const latest = this.deps.repository.getDelegation(id) ?? registered.record
       return {
         delegationId: id,
         status: latest.status,
@@ -375,24 +428,34 @@ export class DelegationService {
       }
     } catch (error: unknown) {
       const errMsg = error instanceof Error ? error.message : String(error)
-      await this.withDelegationLock(id, async () => {
-        const handle = this.handles.get(id)
-        this.handles.delete(id)
-        if (handle !== undefined) {
-          await this.closeHandleSilently(id, handle)
+      let detachedHandle: DelegationSessionHandle | undefined
+      try {
+        await this.withDelegationLock(id, async () => {
+          const handle = this.handles.get(id)
+          if (handle !== undefined) {
+            this.handles.delete(id)
+            this.closingHandles.add(handle)
+            detachedHandle = handle
+          }
+          const failIso = new Date(this.clock.now()).toISOString()
+          const current = this.deps.repository.getDelegation(id)
+          if (current === undefined) return
+          if (current.status !== 'closed' && current.status !== 'cancelled') {
+            await this.deps.repository.putDelegation({
+              ...current,
+              status: 'failed',
+              turns: markAllOpenTurnsFailed(current.turns, failIso, errMsg),
+              lastError: errMsg,
+              updatedAt: failIso,
+            })
+          }
+        })
+      } finally {
+        if (detachedHandle !== undefined) {
+          await this.closeHandleSilently(id, detachedHandle)
         }
-        const failIso = new Date(this.clock.now()).toISOString()
-        const current = this.deps.repository.getDelegation(id) ?? initialRecord
-        if (current.status !== 'closed' && current.status !== 'cancelled') {
-          await this.deps.repository.putDelegation({
-            ...current,
-            status: 'failed',
-            turns: markAllOpenTurnsFailed(current.turns, failIso, errMsg),
-            lastError: errMsg,
-            updatedAt: failIso,
-          })
-        }
-      })
+        this.notifyWaiters()
+      }
       if (createdDedicatedRule && notifyRuleId !== undefined) {
         await this.notifications.completeDedicatedRule(notifyRuleId)
       }
@@ -408,7 +471,7 @@ export class DelegationService {
       throw new Error('message must be a non-empty string')
     }
 
-    return this.withDelegationLock(req.delegationId, async () => {
+    const prepared = await this.withDelegationLock(req.delegationId, async () => {
       const record = this.deps.repository.getDelegation(req.delegationId)
       if (record === undefined) {
         throw new Error(`Delegation "${req.delegationId}" not found`)
@@ -424,10 +487,8 @@ export class DelegationService {
         )
       }
 
-      let handle = this.handles.get(record.id)
-      let resumed = false
-
-      if (handle === undefined) {
+      const existingHandle = this.handles.get(record.id)
+      if (existingHandle === undefined) {
         const driver = this.driverMap.get(record.harness)
         if (driver === undefined) {
           throw new Error(`Delegation harness "${record.harness}" is not registered`)
@@ -440,62 +501,124 @@ export class DelegationService {
             `Delegation "${record.id}" has no active process and no remoteSessionId to resume`,
           )
         }
-        handle = await this.launchDriverHandle(driver, record, record.remoteSessionId)
-        const afterResume = this.deps.repository.getDelegation(record.id)
+        return { needsLaunch: true as const, driver, record }
+      }
+
+      const committed = await this.commitTurnForSend(record, existingHandle, req.message, req.mode)
+      const sendTask = this.enqueueHandleSend(
+        req.delegationId,
+        existingHandle,
+        req.message,
+        committed.mode,
+      )
+      return {
+        needsLaunch: false as const,
+        resumed: false,
+        sendTask,
+        ...committed,
+      }
+    })
+
+    let sendTask: Promise<void>
+    let resumed: boolean
+    let nextTurnIndex: number
+    let runningRecord: DelegationRecord
+
+    if (prepared.needsLaunch) {
+      // Cold-resume subprocess startup happens strictly outside all locks.
+      const launchedHandle = await this.launchDriverHandle(
+        prepared.driver,
+        prepared.record,
+        prepared.record.remoteSessionId,
+      )
+
+      const postLaunch = await this.withDelegationLock(req.delegationId, async () => {
+        const afterResume = this.deps.repository.getDelegation(req.delegationId)
         if (
           this.disposed ||
           afterResume === undefined ||
           afterResume.status === 'closed' ||
           afterResume.status === 'cancelled'
         ) {
-          await this.closeHandleSilently(record.id, handle)
-          throw new Error(
-            this.disposed
-              ? 'DelegationService is disposed'
-              : `Delegation "${record.id}" is ${afterResume?.status ?? 'removed'} and cannot accept messages`,
-          )
+          this.closingHandles.add(launchedHandle)
+          const reason = this.disposed
+            ? 'DelegationService is disposed'
+            : `Delegation "${req.delegationId}" is ${afterResume?.status ?? 'removed'} and cannot accept messages`
+          return { ok: false as const, reason }
         }
-        this.handles.set(record.id, handle)
-        resumed = true
+
+        const concurrentHandle = this.handles.get(req.delegationId)
+        let activeHandle: DelegationSessionHandle
+        let redundantHandle: DelegationSessionHandle | undefined
+        let didResume: boolean
+
+        if (concurrentHandle !== undefined) {
+          activeHandle = concurrentHandle
+          redundantHandle = launchedHandle
+          this.closingHandles.add(launchedHandle)
+          didResume = false
+        } else {
+          this.handles.set(req.delegationId, launchedHandle)
+          activeHandle = launchedHandle
+          didResume = true
+        }
+
+        const committed = await this.commitTurnForSend(
+          afterResume,
+          activeHandle,
+          req.message,
+          req.mode,
+        )
+        const queuedSend = this.enqueueHandleSend(
+          req.delegationId,
+          activeHandle,
+          req.message,
+          committed.mode,
+        )
+        return {
+          ok: true as const,
+          sendTask: queuedSend,
+          redundantHandle,
+          resumed: didResume,
+          ...committed,
+        }
+      })
+
+      if (!postLaunch.ok) {
+        await this.closeHandleSilently(req.delegationId, launchedHandle)
+        throw new Error(postLaunch.reason)
       }
 
-      const nowIso = new Date(this.clock.now()).toISOString()
-      const nextTurnIndex = record.turns.length + 1
-      const nextTurn: DelegationTurnRecord = {
-        turnIndex: nextTurnIndex,
-        sentAt: nowIso,
-        promptPreview: truncatePreview(req.message, MAX_PROMPT_PREVIEW_CHARS).preview,
+      if (postLaunch.redundantHandle !== undefined) {
+        // Close duplicate handle silently without suppressing the live handle's callbacks.
+        void this.scheduleReap(req.delegationId, postLaunch.redundantHandle)
       }
 
-      const latestBeforeSend = this.deps.repository.getDelegation(record.id) ?? record
-      const remoteSessionId = handle.remoteSessionId ?? latestBeforeSend.remoteSessionId
-      const { lastError: _dropError, ...rest } = latestBeforeSend
-      const runningRecord: DelegationRecord = {
-        ...rest,
-        status: 'running',
-        turns: [...latestBeforeSend.turns, nextTurn],
-        updatedAt: nowIso,
-        ...(remoteSessionId === undefined ? {} : { remoteSessionId }),
-      }
-      await this.deps.repository.putDelegation(runningRecord)
+      sendTask = postLaunch.sendTask
+      resumed = postLaunch.resumed
+      nextTurnIndex = postLaunch.nextTurnIndex
+      runningRecord = postLaunch.runningRecord
+    } else {
+      sendTask = prepared.sendTask
+      resumed = prepared.resumed
+      nextTurnIndex = prepared.nextTurnIndex
+      runningRecord = prepared.runningRecord
+    }
 
-      const mode: DelegationSendMode =
-        req.mode ?? (latestBeforeSend.status === 'running' ? 'followup' : 'prompt')
+    try {
+      await sendTask
+    } catch (error: unknown) {
+      const errMsg = error instanceof Error ? error.message : String(error)
+      await this.withDelegationLock(req.delegationId, async () => {
+        const current = this.deps.repository.getDelegation(req.delegationId)
+        if (current === undefined) return
+        if (current.status === 'closed' || current.status === 'cancelled') return
 
-      try {
-        await handle.send(req.message, mode)
-      } catch (error: unknown) {
-        const errMsg = error instanceof Error ? error.message : String(error)
         const failIso = new Date(this.clock.now()).toISOString()
-        const current = this.deps.repository.getDelegation(record.id) ?? runningRecord
         const updatedTurns = markTurnIndexFailed(current.turns, nextTurnIndex, failIso, errMsg)
         const hasRemainingOpenTurn = updatedTurns.some((turn) => turn.settledAt === undefined)
         const nextStatus: DelegationStatus =
-          current.status === 'closed' || current.status === 'cancelled'
-            ? current.status
-            : hasRemainingOpenTurn
-              ? 'running'
-              : 'idle'
+          current.status === 'failed' ? 'failed' : hasRemainingOpenTurn ? 'running' : 'idle'
         await this.deps.repository.putDelegation({
           ...current,
           status: nextStatus,
@@ -503,94 +626,376 @@ export class DelegationService {
           lastError: errMsg,
           updatedAt: failIso,
         })
-        throw error
-      }
+      })
+      this.notifyWaiters()
+      throw error
+    }
 
-      const afterSend = this.deps.repository.getDelegation(record.id) ?? runningRecord
-      return {
-        delegationId: record.id,
-        status: afterSend.status,
-        turnIndex: nextTurnIndex,
-        resumed,
-        ...(afterSend.remoteSessionId === undefined
-          ? {}
-          : { remoteSessionId: afterSend.remoteSessionId }),
-      }
-    })
+    const afterSend = this.deps.repository.getDelegation(req.delegationId) ?? runningRecord
+    return {
+      delegationId: req.delegationId,
+      status: afterSend.status,
+      turnIndex: nextTurnIndex,
+      resumed,
+      ...(afterSend.remoteSessionId === undefined
+        ? {}
+        : { remoteSessionId: afterSend.remoteSessionId }),
+    }
   }
 
   async abort(delegationId: string): Promise<DelegationRecord> {
-    return this.withDelegationLock(delegationId, async () => {
-      const record = this.deps.repository.getDelegation(delegationId)
-      if (record === undefined) {
-        throw new Error(`Delegation "${delegationId}" not found`)
-      }
-      const handle = this.handles.get(delegationId)
-      if (handle !== undefined) {
-        await handle.abort()
-      }
-      return this.deps.repository.getDelegation(delegationId) ?? record
-    })
-  }
-
-  async close(delegationId: string, cancel = false): Promise<DelegationRecord> {
-    return this.withDelegationLock(delegationId, async () => {
-      const record = this.deps.repository.getDelegation(delegationId)
-      if (record === undefined) {
-        throw new Error(`Delegation "${delegationId}" not found`)
-      }
-      const handle = this.handles.get(delegationId)
-      this.handles.delete(delegationId)
-      if (handle !== undefined) {
-        this.closingIds.add(delegationId)
-        try {
-          await handle.close()
-        } finally {
-          this.closingIds.delete(delegationId)
-        }
-      }
-
-      const nowIso = new Date(this.clock.now()).toISOString()
-      const finalStatus: DelegationStatus = cancel ? 'cancelled' : 'closed'
-      const updated: DelegationRecord = {
-        ...record,
-        status: finalStatus,
-        updatedAt: nowIso,
-      }
-      await this.deps.repository.putDelegation(updated)
-      await this.notifications.completeRuleOnClose(updated)
-      return updated
-    })
-  }
-
-  async readOutput(delegationId: string, turnIndex?: number): Promise<ReadDelegationOutputResult> {
     const record = this.deps.repository.getDelegation(delegationId)
     if (record === undefined) {
       throw new Error(`Delegation "${delegationId}" not found`)
     }
-    return this.outputStore.readOutput(record, turnIndex)
+    const handle = this.handles.get(delegationId)
+    if (handle !== undefined) {
+      await handle.abort()
+    }
+    return this.deps.repository.getDelegation(delegationId) ?? record
+  }
+
+  async close(delegationId: string, cancel = false): Promise<DelegationRecord> {
+    const existing = this.deps.repository.getDelegation(delegationId)
+    if (existing === undefined) {
+      throw new Error(`Delegation "${delegationId}" not found`)
+    }
+
+    // Acquire group lock (when grouped) -> per-delegation lock strictly for fast metadata
+    // commit and group-rule completion; subprocess reaping runs asynchronously outside locks.
+    const updated = await this.withGroupThenDelegationLock(existing, async () => {
+      const record = this.deps.repository.getDelegation(delegationId)
+      if (record === undefined) {
+        throw new Error(`Delegation "${delegationId}" not found`)
+      }
+
+      const nowIso = new Date(this.clock.now()).toISOString()
+      const finalStatus: DelegationStatus = cancel ? 'cancelled' : 'closed'
+      const next: DelegationRecord = {
+        ...record,
+        status: finalStatus,
+        updatedAt: nowIso,
+      }
+      await this.deps.repository.putDelegation(next)
+
+      const detached = this.handles.get(delegationId)
+      if (detached !== undefined) {
+        this.handles.delete(delegationId)
+        // Register in pendingReaps synchronously before awaiting completeRuleOnClose so a
+        // concurrent dispose() always observes and awaits this subprocess reap; handle.close()
+        // itself is microtask-deferred so no subprocess I/O executes synchronously in the lock.
+        void this.scheduleReap(delegationId, detached)
+      }
+      await this.notifications.completeRuleOnClose(next)
+      return next
+    })
+
+    this.notifyWaiters()
+    return updated
+  }
+
+  async closeMany(
+    filter: CloseManyDelegationsRequest,
+    cancel = false,
+  ): Promise<CloseManyDelegationsResult> {
+    let targetIds: string[]
+    if (filter.delegationIds !== undefined) {
+      targetIds = [...new Set(filter.delegationIds)]
+    } else if (filter.groupId !== undefined || filter.parentSessionId !== undefined) {
+      targetIds = this.listDelegations({
+        ...(filter.groupId === undefined ? {} : { groupId: filter.groupId }),
+        ...(filter.parentSessionId === undefined
+          ? {}
+          : { parentSessionId: filter.parentSessionId }),
+      })
+        .filter((r) => r.status !== 'closed' && r.status !== 'cancelled')
+        .map((r) => r.id)
+    } else {
+      throw new Error('At least one of delegationIds, groupId, or parentSessionId is required')
+    }
+
+    const delegations: DelegationRecord[] = []
+    const errors: Array<{ readonly delegationId: string; readonly error: string }> = []
+    await Promise.all(
+      targetIds.map(async (id) => {
+        try {
+          const closed = await this.close(id, cancel)
+          delegations.push(closed)
+        } catch (error: unknown) {
+          errors.push({
+            delegationId: id,
+            error: error instanceof Error ? error.message : String(error),
+          })
+        }
+      }),
+    )
+
+    return { delegations, errors }
+  }
+
+  async prune(filter?: PruneDelegationsRequest): Promise<PruneDelegationsResult> {
+    if (
+      filter?.olderThanMs !== undefined &&
+      (typeof filter.olderThanMs !== 'number' ||
+        !Number.isFinite(filter.olderThanMs) ||
+        filter.olderThanMs < 0)
+    ) {
+      throw new Error('olderThanMs must be a non-negative finite number')
+    }
+
+    const idSet = filter?.delegationIds !== undefined ? new Set(filter.delegationIds) : undefined
+    const includeFailed = filter?.includeFailed === true
+    const cutoffMs =
+      filter?.olderThanMs !== undefined ? this.clock.now() - filter.olderThanMs : undefined
+
+    const isPrunableStatus = (status: DelegationStatus): boolean =>
+      status === 'closed' || status === 'cancelled' || (includeFailed && status === 'failed')
+
+    const candidates = this.deps.repository.listDelegations().filter((record) => {
+      if (!isPrunableStatus(record.status)) return false
+      if (this.handles.has(record.id)) return false
+      if (idSet !== undefined && !idSet.has(record.id)) return false
+      if (filter?.groupId !== undefined && record.groupId !== filter.groupId) return false
+      if (
+        filter?.parentSessionId !== undefined &&
+        record.parentSessionId !== filter.parentSessionId
+      ) {
+        return false
+      }
+      if (cutoffMs !== undefined && Date.parse(record.updatedAt) > cutoffMs) {
+        return false
+      }
+      return true
+    })
+
+    const prunedIds: string[] = []
+    let removedOutputFiles = 0
+
+    for (const candidate of candidates) {
+      const removedRecord = await this.withGroupThenDelegationLock(candidate, async () => {
+        const current = this.deps.repository.getDelegation(candidate.id)
+        if (current === undefined) return undefined
+        if (!isPrunableStatus(current.status) || this.handles.has(current.id)) return undefined
+        const deleted = await this.deps.repository.deleteDelegation(current.id)
+        if (!deleted) return undefined
+        if (current.status === 'failed' && current.notifyRuleId !== undefined) {
+          await this.notifications.completeRuleOnClose(current)
+        }
+        return current
+      })
+      if (removedRecord !== undefined) {
+        prunedIds.push(removedRecord.id)
+        removedOutputFiles += await this.outputStore.cleanupDelegationOutputs(removedRecord)
+      }
+    }
+
+    return { prunedIds, removedOutputFiles }
+  }
+
+  async wait(req: WaitDelegationRequest): Promise<WaitDelegationResult> {
+    if (req.delegationId === undefined && req.groupId === undefined) {
+      throw new Error('Either delegationId or groupId is required for wait')
+    }
+    const waitFor = req.waitFor ?? 'all'
+    if (waitFor !== 'any' && waitFor !== 'all') {
+      throw new Error('waitFor must be "any" or "all"')
+    }
+    if (
+      req.timeoutMs !== undefined &&
+      (typeof req.timeoutMs !== 'number' || !Number.isFinite(req.timeoutMs))
+    ) {
+      throw new Error('timeoutMs must be a finite number')
+    }
+    const timeoutMs =
+      req.timeoutMs === undefined
+        ? DEFAULT_WAIT_TIMEOUT_MS
+        : Math.min(MAX_WAIT_TIMEOUT_MS, Math.max(1, Math.floor(req.timeoutMs)))
+
+    if (
+      req.delegationId !== undefined &&
+      this.deps.repository.getDelegation(req.delegationId) === undefined
+    ) {
+      throw new Error(`Delegation "${req.delegationId}" not found`)
+    }
+
+    const snapshotTargets = (): DelegationRecord[] => {
+      if (req.delegationId !== undefined) {
+        const rec = this.deps.repository.getDelegation(req.delegationId)
+        return rec === undefined ? [] : [rec]
+      }
+      return this.listDelegations({
+        ...(req.groupId === undefined ? {} : { groupId: req.groupId }),
+        ...(req.parentSessionId === undefined ? {} : { parentSessionId: req.parentSessionId }),
+      })
+    }
+
+    const isSettled = (targets: readonly DelegationRecord[]): boolean => {
+      if (targets.length === 0) return true
+      if (waitFor === 'any') {
+        return targets.some((r) => r.status !== 'starting' && r.status !== 'running')
+      }
+      return targets.every((r) => r.status !== 'starting' && r.status !== 'running')
+    }
+
+    const initialTargets = snapshotTargets()
+    if (initialTargets.length === 0) {
+      return { settled: false, timedOut: false, delegations: [] }
+    }
+    if (isSettled(initialTargets)) {
+      return { settled: true, timedOut: false, delegations: initialTargets }
+    }
+    if (this.disposed || req.signal?.aborted) {
+      return { settled: false, timedOut: false, delegations: initialTargets }
+    }
+
+    return new Promise<WaitDelegationResult>((resolve) => {
+      let finished = false
+
+      const finish = (settled: boolean, timedOut: boolean) => {
+        if (finished) return
+        finished = true
+        clearTimeout(timer)
+        this.waiters.delete(onStateChange)
+        req.signal?.removeEventListener('abort', onAbort)
+        resolve({ settled, timedOut, delegations: snapshotTargets() })
+      }
+
+      const onStateChange = () => {
+        const current = snapshotTargets()
+        if (isSettled(current)) {
+          finish(true, false)
+        } else if (this.disposed) {
+          finish(false, false)
+        }
+      }
+
+      const onAbort = () => {
+        const current = snapshotTargets()
+        finish(isSettled(current), false)
+      }
+
+      const timer = setTimeout(() => {
+        const current = snapshotTargets()
+        const settled = isSettled(current)
+        finish(settled, !settled)
+      }, timeoutMs)
+      timer.unref?.()
+
+      this.waiters.add(onStateChange)
+      req.signal?.addEventListener('abort', onAbort, { once: true })
+
+      if (req.signal?.aborted) {
+        onAbort()
+      } else {
+        onStateChange()
+      }
+    })
+  }
+
+  async readOutput(
+    delegationId: string,
+    turnIndex?: number,
+    options?: ReadDelegationOutputOptions,
+  ): Promise<ReadDelegationOutputResult> {
+    const record = this.deps.repository.getDelegation(delegationId)
+    if (record === undefined) {
+      throw new Error(`Delegation "${delegationId}" not found`)
+    }
+    return this.outputStore.readOutput(record, turnIndex, options)
   }
 
   // ---- Internal Driver Lifecycle Wiring ----
+
+  private async commitTurnForSend(
+    record: DelegationRecord,
+    handle: DelegationSessionHandle,
+    message: string,
+    requestedMode?: DelegationSendMode,
+  ): Promise<{
+    readonly nextTurnIndex: number
+    readonly mode: DelegationSendMode
+    readonly runningRecord: DelegationRecord
+  }> {
+    const nowIso = new Date(this.clock.now()).toISOString()
+    const nextTurnIndex = record.turns.length + 1
+    const nextTurn: DelegationTurnRecord = {
+      turnIndex: nextTurnIndex,
+      sentAt: nowIso,
+      promptPreview: truncatePreview(message, MAX_PROMPT_PREVIEW_CHARS).preview,
+    }
+    const remoteSessionId = handle.remoteSessionId ?? record.remoteSessionId
+    const { lastError: _dropError, ...rest } = record
+    const runningRecord: DelegationRecord = {
+      ...rest,
+      status: 'running',
+      turns: [...record.turns, nextTurn],
+      updatedAt: nowIso,
+      ...(remoteSessionId === undefined ? {} : { remoteSessionId }),
+    }
+    await this.deps.repository.putDelegation(runningRecord)
+    const mode: DelegationSendMode =
+      requestedMode ?? (record.status === 'running' ? 'followup' : 'prompt')
+    return { nextTurnIndex, mode, runningRecord }
+  }
+
+  private enqueueHandleSend(
+    delegationId: string,
+    handle: DelegationSessionHandle,
+    message: string,
+    mode: DelegationSendMode,
+  ): Promise<void> {
+    return this.sendQueue.enqueue(delegationId, async () => {
+      if (
+        this.disposed ||
+        this.handles.get(delegationId) !== handle ||
+        this.closingHandles.has(handle)
+      ) {
+        throw new Error(`Delegation "${delegationId}" is no longer active`)
+      }
+      await handle.send(message, mode)
+    })
+  }
+
+  private scheduleReap(delegationId: string, handle: DelegationSessionHandle): Promise<void> {
+    this.closingHandles.add(handle)
+    const reap = Promise.resolve()
+      .then(() => handle.close())
+      .catch((error: unknown) => {
+        this.logger.warn(
+          `Failed to close delegation "${delegationId}": ${error instanceof Error ? error.message : String(error)}`,
+        )
+      })
+      .finally(() => {
+        this.pendingReaps.delete(reap)
+      })
+    this.pendingReaps.add(reap)
+    return reap
+  }
 
   private async closeHandleSilently(
     delegationId: string,
     handle: DelegationSessionHandle,
   ): Promise<void> {
-    this.closingIds.add(delegationId)
-    try {
-      await handle.close().catch(() => {})
-    } finally {
-      this.closingIds.delete(delegationId)
+    await this.scheduleReap(delegationId, handle)
+  }
+
+  private notifyWaiters(): void {
+    for (const wake of [...this.waiters]) {
+      wake()
     }
   }
 
-  private launchDriverHandle(
+  private async launchDriverHandle(
     driver: DelegationDriver,
     record: DelegationRecord,
     resumeSessionId?: string,
   ): Promise<DelegationSessionHandle> {
-    return driver.spawn({
+    let boundHandle: DelegationSessionHandle | undefined
+    let exitedBeforeBind = false
+    const isUnboundOrRetired = () =>
+      boundHandle === undefined || this.closingHandles.has(boundHandle)
+
+    const handle = await driver.spawn({
       delegationId: record.id,
       cwd: record.cwd,
       ...(record.model === undefined ? {} : { model: record.model }),
@@ -604,42 +1009,68 @@ export class DelegationService {
         NOEMA_PARENT_SESSION_ID: record.parentSessionId,
       },
       onSessionId: (remoteSessionId) => {
-        void this.handleSessionIdUpdate(record.id, remoteSessionId).catch((error: unknown) => {
-          this.logger.error(
-            `Delegation "${record.id}" sessionId update failed: ${error instanceof Error ? error.message : String(error)}`,
-          )
-        })
+        if (isUnboundOrRetired()) return
+        void this.handleSessionIdUpdate(record.id, remoteSessionId, boundHandle).catch(
+          (error: unknown) => {
+            this.logger.error(
+              `Delegation "${record.id}" sessionId update failed: ${error instanceof Error ? error.message : String(error)}`,
+            )
+          },
+        )
       },
       onTurnSettled: (result) => {
-        void this.handleTurnSettled(record.id, result).catch((error: unknown) => {
+        if (isUnboundOrRetired()) return
+        void this.handleTurnSettled(record.id, result, boundHandle).catch((error: unknown) => {
           this.logger.error(
             `Delegation "${record.id}" turn settlement handling failed: ${error instanceof Error ? error.message : String(error)}`,
           )
         })
       },
       onProgress: (summary) => {
-        void this.handleProgress(record.id, summary).catch((error: unknown) => {
+        if (isUnboundOrRetired()) return
+        void this.handleProgress(record.id, summary, boundHandle).catch((error: unknown) => {
           this.logger.error(
             `Delegation "${record.id}" progress handling failed: ${error instanceof Error ? error.message : String(error)}`,
           )
         })
       },
       onExit: (code, signal, stderrTail) => {
-        void this.handleProcessExit(record.id, code, signal, stderrTail).catch((error: unknown) => {
-          this.logger.error(
-            `Delegation "${record.id}" exit handling failed: ${error instanceof Error ? error.message : String(error)}`,
-          )
-        })
+        if (boundHandle === undefined) {
+          exitedBeforeBind = true
+          return
+        }
+        if (this.closingHandles.has(boundHandle)) return
+        void this.handleProcessExit(record.id, code, signal, stderrTail, boundHandle).catch(
+          (error: unknown) => {
+            this.logger.error(
+              `Delegation "${record.id}" exit handling failed: ${error instanceof Error ? error.message : String(error)}`,
+            )
+          },
+        )
       },
     })
+    if (exitedBeforeBind) {
+      await this.closeHandleSilently(record.id, handle)
+      throw new Error(`Delegation "${record.id}" subprocess exited during startup`)
+    }
+    boundHandle = handle
+    return handle
   }
 
   private async handleSessionIdUpdate(
     delegationId: string,
     remoteSessionId: string,
+    sourceHandle?: DelegationSessionHandle,
   ): Promise<void> {
     if (this.disposed || remoteSessionId.trim().length === 0) return
+    if (sourceHandle === undefined || this.closingHandles.has(sourceHandle)) return
     await this.withDelegationLock(delegationId, async () => {
+      if (
+        this.closingHandles.has(sourceHandle) ||
+        this.handles.get(delegationId) !== sourceHandle
+      ) {
+        return
+      }
       const current = this.deps.repository.getDelegation(delegationId)
       if (current === undefined || current.remoteSessionId === remoteSessionId) return
       await this.deps.repository.putDelegation({
@@ -653,9 +1084,18 @@ export class DelegationService {
   private async handleTurnSettled(
     delegationId: string,
     result: DelegationTurnResult,
+    sourceHandle?: DelegationSessionHandle,
   ): Promise<void> {
-    if (this.disposed || this.closingIds.has(delegationId)) return
-    const committed = await this.withDelegationLock(delegationId, async () => {
+    if (this.disposed) return
+    if (sourceHandle === undefined || this.closingHandles.has(sourceHandle)) return
+    const existing = this.deps.repository.getDelegation(delegationId)
+    if (existing === undefined) return
+
+    const committed = await this.withGroupThenDelegationLock(existing, async () => {
+      if (this.closingHandles.has(sourceHandle)) return undefined
+      if (this.handles.get(delegationId) !== sourceHandle) {
+        return undefined
+      }
       const current = this.deps.repository.getDelegation(delegationId)
       if (current === undefined) return undefined
       if (current.status === 'closed' || current.status === 'cancelled') return undefined
@@ -695,17 +1135,26 @@ export class DelegationService {
         ...(outputFilePath === undefined ? {} : { outputFilePath }),
         ...(result.error === undefined ? {} : { error: result.error }),
       })
-      // Enqueue delivery synchronously inside the lock so delivery order strictly matches commit
-      // order, wrapped in an object so `async` does not unwrap/await it while holding the lock.
+      // Enqueue delivery synchronously inside the coordination lock so group settlement
+      // order strictly matches commit order without awaiting downstream dispatch in lock.
       return { delivery: this.notifications.deliver(updated, event, () => this.disposed) }
     })
     if (committed !== undefined) {
+      this.notifyWaiters()
       await committed.delivery
     }
   }
 
-  private async handleProgress(delegationId: string, summary: string): Promise<void> {
-    if (this.disposed || this.closingIds.has(delegationId) || summary.trim().length === 0) return
+  private async handleProgress(
+    delegationId: string,
+    summary: string,
+    sourceHandle?: DelegationSessionHandle,
+  ): Promise<void> {
+    if (this.disposed || summary.trim().length === 0) return
+    if (sourceHandle === undefined || this.closingHandles.has(sourceHandle)) return
+    if (this.handles.get(delegationId) !== sourceHandle) {
+      return
+    }
     const current = this.deps.repository.getDelegation(delegationId)
     if (current === undefined || current.status === 'closed' || current.status === 'cancelled') {
       return
@@ -723,9 +1172,18 @@ export class DelegationService {
     code: number | null,
     signal: string | null,
     stderrTail: string,
+    sourceHandle?: DelegationSessionHandle,
   ): Promise<void> {
-    if (this.disposed || this.closingIds.has(delegationId)) return
-    const committed = await this.withDelegationLock(delegationId, async () => {
+    if (this.disposed) return
+    if (sourceHandle === undefined || this.closingHandles.has(sourceHandle)) return
+    const existing = this.deps.repository.getDelegation(delegationId)
+    if (existing === undefined) return
+
+    const committed = await this.withGroupThenDelegationLock(existing, async () => {
+      if (this.closingHandles.has(sourceHandle)) return undefined
+      if (this.handles.get(delegationId) !== sourceHandle) {
+        return undefined
+      }
       this.handles.delete(delegationId)
       const current = this.deps.repository.getDelegation(delegationId)
       if (current === undefined) return undefined
@@ -751,16 +1209,30 @@ export class DelegationService {
       return { delivery: this.notifications.deliver(updated, event, () => this.disposed) }
     })
     if (committed !== undefined) {
+      this.notifyWaiters()
       await committed.delivery
     }
   }
 
   private withDelegationLock<T>(delegationId: string, fn: () => Promise<T>): Promise<T> {
-    const existing = this.deps.repository.getDelegation(delegationId)
-    const lockKey =
-      existing?.groupId !== undefined
-        ? groupCoordinationKey(existing.parentSessionId, existing.groupId)
-        : `delegation:${delegationId}`
-    return this.mutations.enqueue(lockKey, fn)
+    return this.mutations.enqueue(`delegation:${delegationId}`, fn)
+  }
+
+  /**
+   * Strict lock hierarchy (`group` -> `delegation`) used only for brief metadata
+   * commits that inspect or coordinate group-wide state (`close`, `handleTurnSettled`,
+   * `handleProcessExit`). Never holds any lock across subprocess I/O.
+   */
+  private withGroupThenDelegationLock<T>(
+    record: Pick<DelegationRecord, 'id' | 'parentSessionId' | 'groupId'>,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    if (record.groupId === undefined) {
+      return this.mutations.enqueue(`delegation:${record.id}`, fn)
+    }
+    return this.mutations.enqueue(
+      groupCoordinationKey(record.parentSessionId, record.groupId),
+      () => this.mutations.enqueue(`delegation:${record.id}`, fn),
+    )
   }
 }

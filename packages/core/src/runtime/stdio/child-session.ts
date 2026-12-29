@@ -154,7 +154,7 @@ export class StdioChildSession {
   /**
    * Ends stdin, waits up to `graceMs` for natural exit, then escalates `SIGTERM` -> `SIGKILL`.
    */
-  async gracefulClose(graceMs = 3_000, hardKillAfterTermMs = 1_000): Promise<void> {
+  async gracefulClose(graceMs = 1_000, hardKillAfterTermMs = 500): Promise<void> {
     this._closed = true
     this.endStdin()
     if (this._exited) return

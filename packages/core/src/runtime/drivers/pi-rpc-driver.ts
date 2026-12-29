@@ -9,7 +9,7 @@ import { JsonlTransport } from '../stdio/jsonl-transport.js'
 import { PendingRequests, settleAckResponse } from '../stdio/pending-requests.js'
 
 const DEFAULT_RPC_ACK_TIMEOUT_MS = 15_000
-const DEFAULT_CLOSE_GRACE_MS = 3_000
+const DEFAULT_CLOSE_GRACE_MS = 1_000
 
 export interface PiRpcDriverOptions {
   /** Override `pi` binary path (or command prefix like `['node', 'fake-pi.mjs']` for tests). */

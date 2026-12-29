@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { access, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -497,6 +497,215 @@ describe('services/DelegationService + PiRpcDriver + CustomCliDriver', () => {
       await delegation.send({ delegationId: spawned.delegationId, message: 'second oneshot' })
       await waitFor(() => dispatches.length === 2)
       expect(dispatches[1]?.text).toContain('ONESHOT[oneshot-sess-1]: second oneshot')
+    } finally {
+      await delegation.dispose()
+      await wakeup.dispose()
+    }
+  })
+
+  it('supports slim list summaries, session scoping, read_output pagination, slim receipts, batch close, and prune with disk cleanup', async () => {
+    let nowMs = Date.parse('2026-12-17T10:00:00.000Z')
+    const repo = new InMemoryWakeupRepository()
+    const fsPort = new LocalFileSystemPort(join(workDir, 'scripts'))
+    const { dispatcher } = createFakeDispatcher()
+    const wakeup = new WakeupService({
+      repository: repo,
+      runner: new ChildProcessScriptRunner(),
+      streamFactory: new ChildProcessStreamFactory(),
+      dispatcher,
+      fs: fsPort,
+    })
+    const delegation = new DelegationService({
+      repository: repo,
+      wakeupService: wakeup,
+      fs: fsPort,
+      drivers: [new PiRpcDriver({ command: [process.execPath, fakePiPath] })],
+      config: { defaultCwd: workDir, maxPreviewChars: 64 },
+      clock: { now: () => nowMs },
+    })
+    await wakeup.start()
+    await delegation.start()
+
+    try {
+      const tools = new Map(createDelegationToolSpecs(delegation).map((t) => [t.name, t]))
+      const spawnTool = tools.get('delegate_spawn')
+      const manageTool = tools.get('delegate_manage')
+      if (!spawnTool || !manageTool) throw new Error('Expected delegate tools')
+
+      const d1 = (await spawnTool.execute(
+        { harness: 'pi', name: 'w1', groupId: 'grp-a', prompt: 'BIG:120', notify: 'manual' },
+        { sessionId: 'sess-1' },
+      )) as { delegationId: string }
+      const d2 = (await spawnTool.execute(
+        { harness: 'pi', name: 'w2', groupId: 'grp-a', prompt: 'delay:15 job-2', notify: 'manual' },
+        { sessionId: 'sess-1' },
+      )) as { delegationId: string }
+      const dOther = (await spawnTool.execute(
+        {
+          harness: 'pi',
+          name: 'other',
+          groupId: 'grp-a',
+          prompt: 'other-session',
+          notify: 'manual',
+        },
+        { sessionId: 'sess-2' },
+      )) as { delegationId: string }
+
+      // Wait for all to settle via delegate_manage(wait)
+      const waited = (await manageTool.execute(
+        { action: 'wait', groupId: 'grp-a', waitFor: 'all', timeoutMs: 5_000 },
+        { sessionId: 'sess-1' },
+      )) as { settled: boolean; timedOut: boolean; delegations: Array<Record<string, unknown>> }
+      expect(waited.settled).toBe(true)
+      expect(waited.timedOut).toBe(false)
+      expect(waited.delegations).toHaveLength(2)
+      expect(waited.delegations[0]).not.toHaveProperty('turns')
+      await waitFor(() => delegation.getDelegation(dOther.delegationId)?.status === 'idle')
+
+      // List default: session-scoped, slim summaries (no turns[]), excludes closed
+      const listed = (await manageTool.execute({ action: 'list' }, { sessionId: 'sess-1' })) as {
+        delegations: Array<Record<string, unknown>>
+        totalCount: number
+        truncated?: boolean
+      }
+      expect(listed.totalCount).toBe(2)
+      expect(listed.truncated).toBeUndefined()
+      expect(listed.delegations.map((d) => d.id).sort()).toEqual(
+        [d1.delegationId, d2.delegationId].sort(),
+      )
+      for (const item of listed.delegations) {
+        expect(item).not.toHaveProperty('turns')
+        expect(item.turnCount).toBe(1)
+        expect(item.lastTurnOk).toBe(true)
+      }
+
+      // List with limit & allSessions
+      const limited = (await manageTool.execute(
+        { action: 'list', allSessions: true, limit: 2 },
+        { sessionId: 'sess-1' },
+      )) as {
+        delegations: Array<Record<string, unknown>>
+        totalCount: number
+        truncated?: boolean
+      }
+      expect(limited.totalCount).toBe(3)
+      expect(limited.delegations).toHaveLength(2)
+      expect(limited.truncated).toBe(true)
+
+      // Paginated read_output on spilled file (offset, maxChars, tail)
+      const page1 = (await manageTool.execute(
+        { action: 'read_output', delegationId: d1.delegationId, offset: 0, maxChars: 50 },
+        { sessionId: 'sess-1' },
+      )) as {
+        content: string
+        fromFile: boolean
+        outputFilePath?: string
+        totalChars: number
+        offset: number
+        returnedChars: number
+        truncated: boolean
+        hasMore: boolean
+      }
+      expect(page1.fromFile).toBe(true)
+      expect(page1.totalChars).toBe(120)
+      expect(page1.offset).toBe(0)
+      expect(page1.returnedChars).toBe(50)
+      expect(page1.truncated).toBe(true)
+      expect(page1.hasMore).toBe(true)
+      expect(page1.content).toBe('X'.repeat(50))
+      const spilledPath = page1.outputFilePath as string
+
+      const pageLast = (await manageTool.execute(
+        { action: 'read_output', delegationId: d1.delegationId, offset: 100, maxChars: 50 },
+        { sessionId: 'sess-1' },
+      )) as { offset: number; returnedChars: number; truncated: boolean; hasMore: boolean }
+      expect(pageLast.offset).toBe(100)
+      expect(pageLast.returnedChars).toBe(20)
+      expect(pageLast.truncated).toBe(true)
+      expect(pageLast.hasMore).toBe(false)
+
+      const tailed = (await manageTool.execute(
+        { action: 'read_output', delegationId: d1.delegationId, tail: true, maxChars: 30 },
+        { sessionId: 'sess-1' },
+      )) as {
+        offset: number
+        returnedChars: number
+        truncated: boolean
+        hasMore: boolean
+        content: string
+      }
+      expect(tailed.offset).toBe(90)
+      expect(tailed.returnedChars).toBe(30)
+      expect(tailed.truncated).toBe(true)
+      expect(tailed.hasMore).toBe(false)
+      expect(tailed.content).toBe('X'.repeat(30))
+
+      // Slim receipt on abort
+      const aborted = (await manageTool.execute(
+        { action: 'abort', delegationId: d2.delegationId },
+        { sessionId: 'sess-1' },
+      )) as { delegation: Record<string, unknown> }
+      expect(aborted.delegation.id).toBe(d2.delegationId)
+      expect(aborted.delegation).not.toHaveProperty('turns')
+      expect(aborted.delegation.turnCount).toBe(1)
+
+      // Batch close by groupId (scoped to sess-1; must NOT close sess-2's dOther)
+      const batchClosed = (await manageTool.execute(
+        { action: 'close', groupId: 'grp-a' },
+        { sessionId: 'sess-1' },
+      )) as { delegations: Array<Record<string, unknown>>; errors: unknown[] }
+      expect(batchClosed.errors).toHaveLength(0)
+      expect(batchClosed.delegations).toHaveLength(2)
+      for (const receipt of batchClosed.delegations) {
+        expect(receipt.status).toBe('closed')
+        expect(receipt).not.toHaveProperty('turns')
+      }
+      expect(delegation.getDelegation(dOther.delegationId)?.status).toBe('idle')
+
+      // Closed delegations hidden by default, shown with includeClosed: true
+      const hiddenClosed = (await manageTool.execute(
+        { action: 'list' },
+        { sessionId: 'sess-1' },
+      )) as { delegations: unknown[]; totalCount: number }
+      expect(hiddenClosed.totalCount).toBe(0)
+      const shownClosed = (await manageTool.execute(
+        { action: 'list', includeClosed: true },
+        { sessionId: 'sess-1' },
+      )) as { delegations: unknown[]; totalCount: number }
+      expect(shownClosed.totalCount).toBe(2)
+
+      // Batch cancel by delegationIds including one nonexistent ID
+      const batchCancelled = (await manageTool.execute(
+        { action: 'cancel', delegationIds: [dOther.delegationId, 'del-missing'] },
+        { sessionId: 'sess-2' },
+      )) as {
+        delegations: Array<Record<string, unknown>>
+        errors: Array<{ delegationId: string; error: string }>
+      }
+      expect(batchCancelled.delegations).toHaveLength(1)
+      expect(batchCancelled.delegations[0]?.status).toBe('cancelled')
+      expect(batchCancelled.errors).toHaveLength(1)
+      expect(batchCancelled.errors[0]?.delegationId).toBe('del-missing')
+
+      // Advance clock and test olderThanMs filter + spilled file disk cleanup in prune
+      nowMs += 60_000
+      const prunedTooOld = (await manageTool.execute(
+        { action: 'prune', olderThanMs: 120_000 },
+        { sessionId: 'sess-1' },
+      )) as { prunedCount: number }
+      expect(prunedTooOld.prunedCount).toBe(0)
+
+      const pruned = (await manageTool.execute(
+        { action: 'prune', olderThanMs: 30_000 },
+        { sessionId: 'sess-1' },
+      )) as { prunedIds: string[]; prunedCount: number; removedOutputFiles: number }
+      expect(pruned.prunedCount).toBe(2)
+      expect(pruned.prunedIds.sort()).toEqual([d1.delegationId, d2.delegationId].sort())
+      expect(pruned.removedOutputFiles).toBe(1)
+      expect(delegation.getDelegation(d1.delegationId)).toBeUndefined()
+      await expect(access(spilledPath)).rejects.toThrow()
+      // Other session's cancelled delegation remains until pruned with allSessions
+      expect(delegation.getDelegation(dOther.delegationId)).toBeDefined()
     } finally {
       await delegation.dispose()
       await wakeup.dispose()

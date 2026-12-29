@@ -10,7 +10,8 @@ import { PendingRequests, settleAckResponse } from '../../stdio/pending-requests
 import { ensureOverlayPatchFile, resolveDefaultDshRpcPluginUrl } from './overlay.js'
 
 const DEFAULT_RPC_ACK_TIMEOUT_MS = 20_000
-const DEFAULT_CLOSE_GRACE_MS = 3_000
+const DEFAULT_CLOSE_GRACE_MS = 1_000
+const DEFAULT_CLOSE_RPC_TIMEOUT_MS = 500
 
 export interface DshRpcDriverOptions {
   /** Override `dsh` launcher command (e.g. `['node', 'fake-dsh-rpc.mjs']` for tests). */
@@ -203,7 +204,7 @@ export class DshRpcDriver implements DelegationDriver {
         if (session.closed) return
         session.expectExit()
         try {
-          await sendRpc('close', {}, 2_000)
+          await sendRpc('close', {}, DEFAULT_CLOSE_RPC_TIMEOUT_MS)
         } catch {
           // Process may have exited immediately on close.
         }

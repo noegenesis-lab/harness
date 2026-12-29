@@ -9,7 +9,8 @@ import { JsonlTransport } from '../stdio/jsonl-transport.js'
 import { PendingRequests } from '../stdio/pending-requests.js'
 
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 20_000
-const DEFAULT_CLOSE_GRACE_MS = 3_000
+const DEFAULT_CLOSE_GRACE_MS = 1_000
+const DEFAULT_CLOSE_RPC_TIMEOUT_MS = 500
 
 export interface AgyAcpDriverOptions {
   /** Override `agy acp --stdio` command (e.g. `['node', 'fake-acp.mjs']` for tests). */
@@ -379,7 +380,11 @@ export class AgyAcpDriver implements DelegationDriver {
         queuedPrompts.length = 0
         session.expectExit()
         if (remoteSessionId !== undefined) {
-          await callRpc('session/close', { sessionId: remoteSessionId }, 2_000).catch(() => {})
+          await callRpc(
+            'session/close',
+            { sessionId: remoteSessionId },
+            DEFAULT_CLOSE_RPC_TIMEOUT_MS,
+          ).catch(() => {})
         }
         session.markClosing()
         pending.rejectAll('ACP session closed')

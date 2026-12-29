@@ -1,5 +1,12 @@
 {
   "noema-wakeup": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./dist/cli/hook.js session-start",
+        "timeout": 10
+      }
+    ],
     "PreInvocation": [
       {
         "type": "command",

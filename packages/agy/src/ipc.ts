@@ -1,13 +1,14 @@
-import { mkdir, unlink } from 'node:fs/promises'
+import { chmod, mkdir, open, readFile, stat, unlink } from 'node:fs/promises'
 import { createConnection, createServer, type Server } from 'node:net'
 import { dirname } from 'node:path'
 import {
+  type CanonicalToolSpec,
   type ContextEventInput,
   createHarnessToolSpecs,
   type DelegationService,
   type WakeupService,
 } from '@noegenesis/harness-core'
-import type { AgySessionDispatcher } from './agy-dispatcher.js'
+import type { AgySessionCredentials, AgySessionDispatcher } from './agy-dispatcher.js'
 
 export type IpcRequest =
   | { readonly id: string; readonly method: 'health' }
@@ -28,8 +29,19 @@ export type IpcRequest =
     }
   | {
       readonly id: string
+      readonly method: 'hook/session-start'
+      readonly params: {
+        readonly conversationId?: string
+        readonly credentials?: AgySessionCredentials
+      }
+    }
+  | {
+      readonly id: string
       readonly method: 'hook/pre-invocation'
-      readonly params: { readonly conversationId: string }
+      readonly params: {
+        readonly conversationId: string
+        readonly credentials?: AgySessionCredentials
+      }
     }
   | {
       readonly id: string
@@ -38,12 +50,15 @@ export type IpcRequest =
         readonly conversationId: string
         readonly continuationActive?: boolean
         readonly terminationReason?: string
+        readonly credentials?: AgySessionCredentials
       }
     }
 
 export type IpcResponse =
   | { readonly id: string; readonly ok: true; readonly result: unknown }
   | { readonly id: string; readonly ok: false; readonly error: string }
+
+export type SessionStartHookResponse = Record<string, never>
 
 export interface PreInvocationHookResponse {
   readonly injectSteps?: ReadonlyArray<{
@@ -72,8 +87,18 @@ export type IpcRequestPayload =
       readonly params: { readonly event: ContextEventInput }
     }
   | {
+      readonly method: 'hook/session-start'
+      readonly params: {
+        readonly conversationId?: string
+        readonly credentials?: AgySessionCredentials
+      }
+    }
+  | {
       readonly method: 'hook/pre-invocation'
-      readonly params: { readonly conversationId: string }
+      readonly params: {
+        readonly conversationId: string
+        readonly credentials?: AgySessionCredentials
+      }
     }
   | {
       readonly method: 'hook/stop'
@@ -81,6 +106,7 @@ export type IpcRequestPayload =
         readonly conversationId: string
         readonly continuationActive?: boolean
         readonly terminationReason?: string
+        readonly credentials?: AgySessionCredentials
       }
     }
 
@@ -120,60 +146,199 @@ export class IpcTimeoutError extends Error {
  * Allows the MCP server and `PreInvocation`/`Stop` Hooks to talk to the single authoritative
  * `WakeupService` instance in milliseconds without file-locking conflicts.
  */
+const SOCKET_LOCK_STALE_MS = 10_000
+const SOCKET_LOCK_WAIT_MS = 2_000
+const SOCKET_LOCK_POLL_MS = 40
+
+function getErrnoCode(error: unknown): string | undefined {
+  if (error !== null && typeof error === 'object' && 'code' in error) {
+    return typeof error.code === 'string' ? error.code : undefined
+  }
+  return undefined
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error: unknown) {
+    return getErrnoCode(error) === 'EPERM'
+  }
+}
+
+function isUnixSocketLive(socketPath: string): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const socket = createConnection(socketPath)
+    let settled = false
+    const finish = (live: boolean) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      socket.destroy()
+      resolve(live)
+    }
+    const timer = setTimeout(() => finish(false), 300)
+    timer.unref?.()
+    socket.once('connect', () => finish(true))
+    socket.once('error', () => finish(false))
+  })
+}
+
+async function acquireSocketLock(lockPath: string): Promise<() => Promise<void>> {
+  const deadline = Date.now() + SOCKET_LOCK_WAIT_MS
+  while (true) {
+    try {
+      const handle = await open(lockPath, 'wx', 0o600)
+      try {
+        await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now() }), 'utf8')
+      } finally {
+        await handle.close()
+      }
+      return async () => {
+        await unlink(lockPath).catch(() => {})
+      }
+    } catch (error: unknown) {
+      if (getErrnoCode(error) !== 'EEXIST') {
+        throw error
+      }
+      // Inspect whether existing lock belongs to a dead process or expired startup window.
+      let stale = false
+      try {
+        const raw = await readFile(lockPath, 'utf8')
+        const parsed = JSON.parse(raw) as { pid?: unknown; createdAt?: unknown }
+        const pid = typeof parsed.pid === 'number' ? parsed.pid : -1
+        const createdAt = typeof parsed.createdAt === 'number' ? parsed.createdAt : 0
+        if (!isPidAlive(pid) || Date.now() - createdAt > SOCKET_LOCK_STALE_MS) {
+          stale = true
+        }
+      } catch {
+        try {
+          const st = await stat(lockPath)
+          if (Date.now() - st.mtimeMs > SOCKET_LOCK_STALE_MS) {
+            stale = true
+          }
+        } catch {
+          // Lock vanished between EEXIST and stat; retry immediately.
+          continue
+        }
+      }
+      if (stale) {
+        await unlink(lockPath).catch(() => {})
+        continue
+      }
+      if (Date.now() >= deadline) {
+        const err = new Error(
+          `Timed out acquiring IPC socket lock "${lockPath}"`,
+        ) as NodeJS.ErrnoException
+        err.code = 'EADDRINUSE'
+        throw err
+      }
+      await new Promise((r) => setTimeout(r, SOCKET_LOCK_POLL_MS))
+    }
+  }
+}
+
 export class WakeupIpcServer {
   private server: Server | undefined
+  private boundSocketIno: number | undefined
   private lastSeenConversationId: string | undefined
+  private readonly toolSpecs: readonly CanonicalToolSpec[]
+  private readonly toolSpecByName: ReadonlyMap<string, CanonicalToolSpec>
+  private readonly toolListItems: ReadonlyArray<{
+    readonly name: string
+    readonly description: string
+    readonly inputSchema: CanonicalToolSpec['parameters']
+  }>
 
   constructor(
     private readonly socketPath: string,
     private readonly service: WakeupService,
     private readonly dispatcher: AgySessionDispatcher,
     private readonly delegation?: DelegationService,
-  ) {}
+  ) {
+    this.toolSpecs = createHarnessToolSpecs(this.service, this.delegation)
+    this.toolSpecByName = new Map(this.toolSpecs.map((spec) => [spec.name, spec]))
+    this.toolListItems = this.toolSpecs.map((s) => ({
+      name: s.name,
+      description: s.description,
+      inputSchema: s.parameters,
+    }))
+  }
 
   async start(): Promise<void> {
-    if (process.platform !== 'win32') {
-      await mkdir(dirname(this.socketPath), { recursive: true })
-      await unlink(this.socketPath).catch(() => {})
+    const isUnix = process.platform !== 'win32'
+    let releaseLock: (() => Promise<void>) | undefined
+    if (isUnix) {
+      await mkdir(dirname(this.socketPath), { recursive: true, mode: 0o700 })
+      releaseLock = await acquireSocketLock(`${this.socketPath}.lock`)
     }
 
-    await new Promise<void>((resolve, reject) => {
-      const server = createServer((socket) => {
-        socket.setEncoding('utf8')
-        socket.on('error', () => {
-          // Ignore EPIPE / ECONNRESET when hook clients disconnect on timeout.
-        })
-        let buffer = ''
-        socket.on('data', (chunk: string) => {
-          buffer += chunk
-          let idx = buffer.indexOf('\n')
-          while (idx !== -1) {
-            const line = buffer.slice(0, idx).trim()
-            buffer = buffer.slice(idx + 1)
-            if (line.length > 0) {
-              void this.handleSocketLine(line, socket)
+    try {
+      if (isUnix) {
+        if (await isUnixSocketLive(this.socketPath)) {
+          const err = new Error(
+            `IPC socket "${this.socketPath}" is already hosted by a live daemon`,
+          ) as NodeJS.ErrnoException
+          err.code = 'EADDRINUSE'
+          throw err
+        }
+        await unlink(this.socketPath).catch(() => {})
+      }
+
+      await new Promise<void>((resolve, reject) => {
+        const server = createServer((socket) => {
+          socket.setEncoding('utf8')
+          socket.on('error', () => {
+            // Ignore EPIPE / ECONNRESET when hook clients disconnect on timeout.
+          })
+          let buffer = ''
+          socket.on('data', (chunk: string) => {
+            buffer += chunk
+            let idx = buffer.indexOf('\n')
+            while (idx !== -1) {
+              const line = buffer.slice(0, idx).trim()
+              buffer = buffer.slice(idx + 1)
+              if (line.length > 0) {
+                void this.handleSocketLine(line, socket)
+              }
+              idx = buffer.indexOf('\n')
             }
-            idx = buffer.indexOf('\n')
-          }
+          })
+        })
+        server.once('error', reject)
+        server.listen(this.socketPath, () => {
+          server.off('error', reject)
+          this.server = server
+          resolve()
         })
       })
-      server.once('error', reject)
-      server.listen(this.socketPath, () => {
-        server.off('error', reject)
-        this.server = server
-        resolve()
-      })
-    })
+
+      if (isUnix) {
+        await chmod(this.socketPath, 0o600).catch(() => {})
+        const st = await stat(this.socketPath).catch(() => undefined)
+        this.boundSocketIno = st?.ino
+      }
+    } finally {
+      if (releaseLock !== undefined) {
+        await releaseLock()
+      }
+    }
   }
 
   async stop(): Promise<void> {
     const server = this.server
+    const expectedIno = this.boundSocketIno
     this.server = undefined
+    this.boundSocketIno = undefined
     if (server !== undefined) {
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
-    if (process.platform !== 'win32') {
-      await unlink(this.socketPath).catch(() => {})
+    if (process.platform !== 'win32' && expectedIno !== undefined) {
+      const current = await stat(this.socketPath).catch(() => undefined)
+      if (current !== undefined && current.ino === expectedIno) {
+        await unlink(this.socketPath).catch(() => {})
+      }
     }
   }
 
@@ -228,21 +393,32 @@ export class WakeupIpcServer {
     // fall back to out-of-band `agentapi send-message` so the wakeup is never silently dropped.
     if (req.method === 'hook/stop' && resp.ok) {
       const stopResp = resp.result as StopHookResponse
-      if (stopResp.decision === 'continue' && stopResp.reason) {
+      const conversationId =
+        typeof req.params?.conversationId === 'string' ? req.params.conversationId.trim() : ''
+      if (stopResp.decision === 'continue' && stopResp.reason && conversationId.length > 0) {
         void this.dispatcher
-          .wakeup(
-            { kind: 'session', sessionId: req.params.conversationId },
-            'followup',
-            stopResp.reason,
-            {
-              ruleId: 'stop-hook-fallback',
-              ruleName: 'Stop Hook Fallback',
-              triggerKind: 'turn_end',
-            },
-          )
+          .wakeup({ kind: 'session', sessionId: conversationId }, 'followup', stopResp.reason, {
+            ruleId: 'stop-hook-fallback',
+            ruleName: 'Stop Hook Fallback',
+            triggerKind: 'turn_end',
+          })
           .catch(() => {})
       }
     }
+  }
+
+  private recordHookContext(
+    conversationId: unknown,
+    credentials: AgySessionCredentials | undefined,
+  ): string {
+    const normalizedId = typeof conversationId === 'string' ? conversationId.trim() : ''
+    if (normalizedId.length > 0) {
+      this.lastSeenConversationId = normalizedId
+    }
+    if (credentials !== undefined && credentials !== null && typeof credentials === 'object') {
+      this.dispatcher.registerSessionCredentials(normalizedId || undefined, credentials)
+    }
+    return normalizedId
   }
 
   private async dispatch(req: IpcRequest): Promise<unknown> {
@@ -254,21 +430,17 @@ export class WakeupIpcServer {
           ruleCount: this.service.listRules().length,
           streamCount: this.service.listStreamSources().length,
           delegationCount: this.delegation?.listDelegations().length ?? 0,
-          agentApiAvailable: Boolean(process.env.ANTIGRAVITY_LS_ADDRESS),
+          agentApiAvailable:
+            Boolean(process.env.ANTIGRAVITY_LS_ADDRESS?.trim()) ||
+            this.dispatcher.hasAnySessionCredentials(),
           ...(this.lastSeenConversationId === undefined
             ? {}
             : { lastSeenConversationId: this.lastSeenConversationId }),
         }
       case 'tool/list':
-        return createHarnessToolSpecs(this.service, this.delegation).map((s) => ({
-          name: s.name,
-          description: s.description,
-          inputSchema: s.parameters,
-        }))
+        return this.toolListItems
       case 'tool/call': {
-        const spec = createHarnessToolSpecs(this.service, this.delegation).find(
-          (s) => s.name === req.params.name,
-        )
+        const spec = this.toolSpecByName.get(req.params.name)
         if (spec === undefined) {
           throw new Error(`Unknown tool "${req.params.name}"`)
         }
@@ -279,11 +451,19 @@ export class WakeupIpcServer {
       }
       case 'event/ingest':
         return this.service.ingestContextEvent(req.params.event)
+      case 'hook/session-start': {
+        this.recordHookContext(req.params?.conversationId, req.params?.credentials)
+        return {} satisfies SessionStartHookResponse
+      }
       case 'hook/pre-invocation': {
-        if (req.params.conversationId.length > 0) {
-          this.lastSeenConversationId = req.params.conversationId
+        const conversationId = this.recordHookContext(
+          req.params?.conversationId,
+          req.params?.credentials,
+        )
+        if (conversationId.length === 0) {
+          return {} satisfies PreInvocationHookResponse
         }
-        const pending = this.dispatcher.drainPendingInjections(req.params.conversationId)
+        const pending = this.dispatcher.drainPendingInjections(conversationId)
         if (pending.length === 0) {
           return {} satisfies PreInvocationHookResponse
         }
@@ -294,8 +474,12 @@ export class WakeupIpcServer {
         } satisfies PreInvocationHookResponse
       }
       case 'hook/stop': {
-        if (req.params.conversationId.length > 0) {
-          this.lastSeenConversationId = req.params.conversationId
+        const conversationId = this.recordHookContext(
+          req.params?.conversationId,
+          req.params?.credentials,
+        )
+        if (conversationId.length === 0) {
+          return { decision: 'allow' } satisfies StopHookResponse
         }
         if (
           req.params.continuationActive === true ||
@@ -303,12 +487,11 @@ export class WakeupIpcServer {
         ) {
           // Release prior turn-end locks WITHOUT evaluating `turn_end` or deferred rules,
           // respecting Antigravity's continuationActive loop guard and explicit user cancel.
-          this.service.releaseTurnEndLocks(req.params.conversationId)
+          this.service.releaseTurnEndLocks(conversationId)
           return { decision: 'allow' } satisfies StopHookResponse
         }
-        const continuations = await this.dispatcher.captureStopContinuations(
-          req.params.conversationId,
-          () => this.service.onSessionTurnEnd(req.params.conversationId),
+        const continuations = await this.dispatcher.captureStopContinuations(conversationId, () =>
+          this.service.onSessionTurnEnd(conversationId),
         )
         if (continuations.length === 0) {
           return { decision: 'allow' } satisfies StopHookResponse

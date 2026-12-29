@@ -514,4 +514,288 @@ echo "Full email body for invoice #99"
     await manager.stopAll()
     expect(activeCount).toBe(0)
   })
+
+  it('filters and summarizes wakeup_rule_list by default while supporting status, includeCompleted, limit, full, and id', async () => {
+    const repo = new InMemoryWakeupRepository()
+    const fsPort = new LocalFileSystemPort(join(workDir, 'default-scripts'))
+    const { dispatcher } = createFakeDispatcher()
+    const service = new WakeupService({
+      repository: repo,
+      runner: new ChildProcessScriptRunner(),
+      streamFactory: new ChildProcessStreamFactory(),
+      dispatcher,
+      fs: fsPort,
+    })
+
+    await service.saveScript({
+      id: 'noop-script',
+      name: 'Noop Script',
+      kind: 'trigger',
+      content: `process.stdout.write(JSON.stringify({ action: 'noop', nextState: { secretBlob: 'LARGE_STATE_PAYLOAD' } }));`,
+    })
+
+    await service.putRule({
+      id: 'active-rule',
+      name: 'Active Rule',
+      target: { kind: 'session', sessionId: 'sess-main' },
+      trigger: { ref: { kind: 'id', id: 'noop-script' }, params: { huge: 'param-blob' } },
+      drivers: [{ kind: 'interval', intervalMs: 60_000 }],
+      state: { cursor: 'abc' },
+    })
+    await service.runRuleNow('active-rule')
+
+    await service.putRule({
+      id: 'paused-rule',
+      name: 'Paused Rule',
+      target: { kind: 'session', sessionId: 'sess-main' },
+      trigger: { ref: { kind: 'id', id: 'noop-script' } },
+      drivers: [{ kind: 'turn_end' }],
+      enabled: false,
+    })
+
+    await service.putRule({
+      id: 'delegate-notify-old',
+      name: 'Historical Delegation Notify',
+      target: { kind: 'session', sessionId: 'sess-main' },
+      trigger: { ref: { kind: 'id', id: 'noop-script' } },
+      drivers: [{ kind: 'event', source: 'delegation:old' }],
+    })
+    await service.completeRule('delegate-notify-old')
+
+    await service.putRule({
+      id: 'once-done',
+      name: 'Completed Once Rule',
+      target: { kind: 'session', sessionId: 'sess-main' },
+      trigger: { ref: { kind: 'id', id: 'noop-script' } },
+      drivers: [{ kind: 'once', runAt: '2026-12-01T00:00:00.000Z' }],
+    })
+    await service.completeRule('once-done')
+
+    const listTool = createWakeupToolSpecs(service).find((s) => s.name === 'wakeup_rule_list')
+    expect(listTool).toBeDefined()
+
+    // 1. Default call: omits completed rules and returns compact summaries
+    const defaultRes = (await listTool?.execute({}, {})) as {
+      rules: Array<Record<string, unknown>>
+      totalCount: number
+      truncated?: boolean
+    }
+    expect(defaultRes.totalCount).toBe(2)
+    expect(defaultRes.truncated).toBeUndefined()
+    expect(defaultRes.rules.map((r) => r.id)).toEqual(['active-rule', 'paused-rule'])
+
+    const activeSummary = defaultRes.rules[0]
+    expect(activeSummary).toMatchObject({
+      id: 'active-rule',
+      name: 'Active Rule',
+      status: 'active',
+      target: { kind: 'session', sessionId: 'sess-main' },
+      driverKinds: ['interval'],
+      stagedContextCount: 0,
+      waitingForTurnEnd: false,
+    })
+    expect(typeof activeSummary?.updatedAt).toBe('string')
+    expect(typeof activeSummary?.nextRunAt).toBe('string')
+    expect(activeSummary?.lastEvaluation).toMatchObject({
+      ok: true,
+      action: 'noop',
+      wokeUp: false,
+    })
+    // Compact summary must omit large state, trigger, drivers, and verbose eval fields
+    expect(activeSummary).not.toHaveProperty('state')
+    expect(activeSummary).not.toHaveProperty('trigger')
+    expect(activeSummary).not.toHaveProperty('drivers')
+    expect(activeSummary?.lastEvaluation).not.toHaveProperty('durationMs')
+    expect(activeSummary?.lastEvaluation).not.toHaveProperty('triggerKind')
+
+    // 2. includeCompleted: true returns all 4 rules (including delegate-notify-old)
+    const allRes = (await listTool?.execute({ includeCompleted: true }, {})) as {
+      rules: Array<Record<string, unknown>>
+      totalCount: number
+      truncated?: boolean
+    }
+    expect(allRes.totalCount).toBe(4)
+    expect(allRes.truncated).toBeUndefined()
+    expect(allRes.rules.map((r) => r.id)).toEqual([
+      'active-rule',
+      'delegate-notify-old',
+      'once-done',
+      'paused-rule',
+    ])
+
+    // 3. status: 'completed' returns only completed rules even without includeCompleted
+    const completedRes = (await listTool?.execute({ status: 'completed' }, {})) as {
+      rules: Array<Record<string, unknown>>
+      totalCount: number
+    }
+    expect(completedRes.totalCount).toBe(2)
+    expect(completedRes.rules.map((r) => r.id)).toEqual(['delegate-notify-old', 'once-done'])
+
+    // 4. full: true returns full RuleView records including state and trigger
+    const fullRes = (await listTool?.execute({ status: 'active', full: true }, {})) as {
+      rules: Array<Record<string, unknown>>
+      totalCount: number
+    }
+    expect(fullRes.totalCount).toBe(1)
+    expect(fullRes.rules[0]?.state).toEqual({ secretBlob: 'LARGE_STATE_PAYLOAD' })
+    expect(fullRes.rules[0]?.trigger).toEqual({
+      ref: { kind: 'id', id: 'noop-script' },
+      params: { huge: 'param-blob' },
+    })
+
+    // 5. limit + totalCount + truncated
+    const limitedRes = (await listTool?.execute({ includeCompleted: true, limit: 2 }, {})) as {
+      rules: Array<Record<string, unknown>>
+      totalCount: number
+      truncated?: boolean
+    }
+    expect(limitedRes.totalCount).toBe(4)
+    expect(limitedRes.truncated).toBe(true)
+    expect(limitedRes.rules).toHaveLength(2)
+
+    const exactLimitRes = (await listTool?.execute({ includeCompleted: true, limit: 4 }, {})) as {
+      rules: Array<Record<string, unknown>>
+      totalCount: number
+      truncated?: boolean
+    }
+    expect(exactLimitRes.totalCount).toBe(4)
+    expect(exactLimitRes.truncated).toBeUndefined()
+    expect(exactLimitRes.rules).toHaveLength(4)
+
+    // 6. id lookup returns full rule unchanged
+    const byId = (await listTool?.execute({ id: 'active-rule' }, {})) as {
+      found: boolean
+      rule?: Record<string, unknown>
+    }
+    expect(byId.found).toBe(true)
+    expect(byId.rule?.state).toEqual({ secretBlob: 'LARGE_STATE_PAYLOAD' })
+    expect(byId.rule?.trigger).toBeDefined()
+    expect(await listTool?.execute({ id: 'missing-rule' }, {})).toEqual({
+      found: false,
+      id: 'missing-rule',
+    })
+
+    // 7. Rejects invalid filter / pagination parameters
+    await expect(listTool?.execute({ status: 'unknown' }, {})).rejects.toThrow()
+    await expect(listTool?.execute({ limit: 0 }, {})).rejects.toThrow()
+    await expect(listTool?.execute({ limit: 1.5 }, {})).rejects.toThrow()
+    await expect(listTool?.execute({ includeCompleted: 'yes' }, {})).rejects.toThrow()
+    await expect(listTool?.execute({ full: 1 }, {})).rejects.toThrow()
+
+    await service.dispose()
+  })
+
+  it('deduplicates wakeup_rule_test output across decision, contextBlocks, and composedPreview', async () => {
+    const repo = new InMemoryWakeupRepository()
+    const fsPort = new LocalFileSystemPort(join(workDir, 'default-scripts'))
+    const { dispatcher } = createFakeDispatcher()
+    const service = new WakeupService({
+      repository: repo,
+      runner: new ChildProcessScriptRunner(),
+      streamFactory: new ChildProcessStreamFactory(),
+      dispatcher,
+      fs: fsPort,
+    })
+
+    await service.saveScript({
+      id: 'ctx-extra',
+      name: 'Extra Context',
+      kind: 'context',
+      content: `process.stdout.write('INVOKED_UNIQUE_MARKER_789');`,
+    })
+
+    await service.saveScript({
+      id: 'mode-trigger',
+      name: 'Mode Trigger',
+      kind: 'trigger',
+      content: `
+        const chunks = [];
+        for await (const chunk of process.stdin) chunks.push(chunk);
+        const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        const mode = input.params.mode;
+        if (mode === 'followup') {
+          process.stdout.write(JSON.stringify({
+            action: 'followup',
+            prompt: 'Inspect alert',
+            context: [{ title: 'Inline', content: 'INLINE_UNIQUE_MARKER_123' }],
+            invokeContexts: [{ script: 'ctx-extra', title: 'Extra' }],
+            nextState: { checked: true },
+          }));
+        } else if (mode === 'stage') {
+          process.stdout.write(JSON.stringify({
+            action: 'stage',
+            context: [{ title: 'Staged', content: 'STAGED_UNIQUE_MARKER_456' }],
+            nextState: { staged: true },
+          }));
+        } else if (mode === 'noop') {
+          process.stdout.write(JSON.stringify({ action: 'noop' }));
+        } else {
+          process.stderr.write('boom');
+          process.exit(1);
+        }
+      `,
+    })
+
+    await service.putRule({
+      id: 'dedup-rule',
+      name: 'Dedup Rule',
+      target: { kind: 'session', sessionId: 'sess-main' },
+      trigger: { ref: { kind: 'id', id: 'mode-trigger' }, params: { mode: 'followup' } },
+      drivers: [{ kind: 'turn_end' }],
+    })
+
+    // 1. followup: composedPreview embeds all contexts once; decision.context & contextBlocks omitted
+    const followupRes = await service.testRule('dedup-rule', {
+      overrideParams: { mode: 'followup' },
+    })
+    expect(followupRes.ok).toBe(true)
+    expect(followupRes.decision?.action).toBe('followup')
+    expect(followupRes.decision?.prompt).toBe('Inspect alert')
+    expect(followupRes.decision?.nextState).toEqual({ checked: true })
+    expect(followupRes.decision).not.toHaveProperty('context')
+    expect(followupRes.contextBlocks).toBeUndefined()
+    expect(followupRes.contextBlockCount).toBe(2)
+    expect(followupRes.composedPreview).toContain('INLINE_UNIQUE_MARKER_123')
+    expect(followupRes.composedPreview).toContain('INVOKED_UNIQUE_MARKER_789')
+    const followupSerialized = JSON.stringify(followupRes)
+    expect(followupSerialized.split('INLINE_UNIQUE_MARKER_123')).toHaveLength(2)
+    expect(followupSerialized.split('INVOKED_UNIQUE_MARKER_789')).toHaveLength(2)
+
+    // 2. stage: no composedPreview; contextBlocks included once; decision.context omitted
+    const stageRes = await service.testRule('dedup-rule', {
+      overrideParams: { mode: 'stage' },
+    })
+    expect(stageRes.ok).toBe(true)
+    expect(stageRes.decision?.action).toBe('stage')
+    expect(stageRes.decision).not.toHaveProperty('context')
+    expect(stageRes.composedPreview).toBeUndefined()
+    expect(stageRes.contextBlockCount).toBe(1)
+    expect(stageRes.contextBlocks).toEqual([
+      { title: 'Staged', content: 'STAGED_UNIQUE_MARKER_456' },
+    ])
+    const stageSerialized = JSON.stringify(stageRes)
+    expect(stageSerialized.split('STAGED_UNIQUE_MARKER_456')).toHaveLength(2)
+
+    // 3. noop: omits contextBlocks with contextBlockCount: 0
+    const noopRes = await service.testRule('dedup-rule', {
+      overrideParams: { mode: 'noop' },
+    })
+    expect(noopRes.ok).toBe(true)
+    expect(noopRes.decision?.action).toBe('noop')
+    expect(noopRes.decision).not.toHaveProperty('context')
+    expect(noopRes.composedPreview).toBeUndefined()
+    expect(noopRes.contextBlocks).toBeUndefined()
+    expect(noopRes.contextBlockCount).toBe(0)
+
+    // 4. trigger failure: omits contextBlocks with contextBlockCount: 0
+    const failRes = await service.testRule('dedup-rule', {
+      overrideParams: { mode: 'fail' },
+    })
+    expect(failRes.ok).toBe(false)
+    expect(failRes.contextBlocks).toBeUndefined()
+    expect(failRes.contextBlockCount).toBe(0)
+    expect(failRes.error).toBeDefined()
+
+    await service.dispose()
+  })
 })

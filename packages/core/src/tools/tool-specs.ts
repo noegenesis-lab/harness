@@ -12,10 +12,16 @@ import type {
   RuleDriver,
   RuleTarget,
 } from '../domain/types.js'
-import type { WakeupService } from '../services/wakeup-service.js'
+import type {
+  RuleCompactEvaluation,
+  RuleSummary,
+  RuleView,
+  WakeupService,
+} from '../services/wakeup-service.js'
 import {
   bindToolHandlers,
   type CanonicalToolSpec,
+  RULE_STATUS_VALUES,
   SCRIPT_KIND_VALUES,
   STREAM_PARSE_MODE_VALUES,
   type ToolExecutionContext,
@@ -39,6 +45,35 @@ function resolveDefaultTarget(rawTarget: unknown, sessionId?: string): RuleTarge
     throw new Error('target is required when no active calling session is present')
   }
   return { kind: 'session', sessionId }
+}
+
+function toRuleSummary(rule: RuleView): RuleSummary {
+  const last = rule.lastEvaluation
+  const lastEvaluation: RuleCompactEvaluation | undefined =
+    last === undefined
+      ? undefined
+      : {
+          evaluatedAt: last.evaluatedAt,
+          ok: last.ok,
+          wokeUp: last.wokeUp,
+          ...(last.action === undefined ? {} : { action: last.action }),
+          ...(last.suppressedReason === undefined
+            ? {}
+            : { suppressedReason: last.suppressedReason }),
+          ...(last.error === undefined ? {} : { error: last.error }),
+        }
+  return {
+    id: rule.id,
+    name: rule.name,
+    status: rule.status,
+    target: rule.target,
+    driverKinds: rule.drivers.map((d) => d.kind),
+    stagedContextCount: rule.stagedContextCount,
+    waitingForTurnEnd: rule.waitingForTurnEnd,
+    updatedAt: rule.updatedAt,
+    ...(rule.nextRunAt === undefined ? {} : { nextRunAt: rule.nextRunAt }),
+    ...(lastEvaluation === undefined ? {} : { lastEvaluation }),
+  }
 }
 
 /**
@@ -181,11 +216,50 @@ export function createWakeupToolSpecs(service: WakeupService): readonly Canonica
 
     async wakeup_rule_list(rawArgs) {
       const args = asRecord(rawArgs, 'args')
-      if (typeof args.id === 'string') {
+      if (args.id !== undefined) {
+        if (typeof args.id !== 'string') {
+          throw new Error('id must be a string')
+        }
         const rule = service.getRule(args.id)
         return rule === undefined ? { found: false, id: args.id } : { found: true, rule }
       }
-      return { rules: service.listRules() }
+
+      const status =
+        args.status === undefined
+          ? undefined
+          : asEnumValue(args.status, RULE_STATUS_VALUES, 'status')
+      if (args.includeCompleted !== undefined && typeof args.includeCompleted !== 'boolean') {
+        throw new Error('includeCompleted must be a boolean')
+      }
+      const includeCompleted = args.includeCompleted === true
+      let limit: number | undefined
+      if (args.limit !== undefined) {
+        if (typeof args.limit !== 'number' || !Number.isInteger(args.limit) || args.limit <= 0) {
+          throw new Error('limit must be a positive integer')
+        }
+        limit = args.limit
+      }
+      if (args.full !== undefined && typeof args.full !== 'boolean') {
+        throw new Error('full must be a boolean')
+      }
+      const full = args.full === true
+
+      const allRules = service.listRules()
+      const filtered =
+        status !== undefined
+          ? allRules.filter((rule) => rule.status === status)
+          : includeCompleted
+            ? allRules
+            : allRules.filter((rule) => rule.status !== 'completed')
+      const totalCount = filtered.length
+      const truncated = limit !== undefined && filtered.length > limit
+      const sliced = truncated ? filtered.slice(0, limit) : filtered
+      const rules = full ? sliced : sliced.map(toRuleSummary)
+      return {
+        rules,
+        totalCount,
+        ...(truncated ? { truncated: true } : {}),
+      }
     },
 
     async wakeup_rule_control(rawArgs) {

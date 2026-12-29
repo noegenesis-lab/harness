@@ -197,7 +197,7 @@ export async function startCodexHost(options: CodexHostOptions): Promise<CodexHo
           const result = await spec.execute(args, sessionId === undefined ? {} : { sessionId })
           return {
             ...reply,
-            result: { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] },
+            result: { content: [{ type: 'text', text: JSON.stringify(result) }] },
           }
         } catch (error: unknown) {
           return {

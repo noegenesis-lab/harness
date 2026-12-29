@@ -4,11 +4,11 @@
 
 ## 核对环境与来源
 
-- **Pi Coding Agent**：`@earendil-works/pi-coding-agent` `1.7.0`（`/Users/fu050409/Library/pnpm/bin/pi`）
+- **Pi Coding Agent**：`@earendil-works/pi-coding-agent` `1.7.0`（`PATH` 中的 `pi`）
   - 核对文件：`pi --help`、`docs/rpc.md`、`docs/rpc-commands.md`、`docs/json.md`
-- **Google Antigravity CLI (`agy`)**：`/Users/fu050409/.local/bin/agy`
-  - 核对来源：`agy --help`、`agy acp --help`、内建 `conversations` skill
-- **DeepSeek Harness (`dsh`)**：`/Users/fu050409/.bun/bin/dsh`
+- **Google Antigravity CLI (`agy`)**：`~/.local/bin/agy`
+  - 核对来源：`agy --help`、`agy acp --help`、内建 `conversations` / `agy-customizations`（`hooks.md` / `mcp_servers.md` / `plugins.md`）skill 与本机 `agy CLI` 运行时环境实测
+- **DeepSeek Harness (`dsh`)**：`~/.bun/bin/dsh`
   - 核对源码：`@deepseek-ai/dsh-headless`（`README.md`、`cordis.patch.yml`、`lib/index.js`、`lib/startup.js`）、`@deepseek-ai/dsh-agent`（`README.md`）、`@deepseek-ai/dsh-subagent`（`README.md`）、`@deepseek-ai/dsh`（`lib/profile-boot-*.js`）
 - **OpenAI Codex CLI (`codex`)**：`0.177.3`（使用隔离 `CODEX_HOME` 与本地模拟 Responses 服务实测）
   - 核对来源：`codex app-server` stdio RPC 实测、stdio MCP 握手与 `tools/call` 实测、`codex queue --help` 及实测入队、`UserPromptSubmit` / `Stop` Hook 协议核对
@@ -49,6 +49,14 @@
      - 实测声明的能力：`loadSession: true`、`promptCapabilities: { image: true, audio: false, embeddedContext: true }`、`sessionCapabilities: { resume: {}, close: {}, load: {}, list: {}, additionalDirectories: {} }`。
      - 通过标准 JSON-RPC 2.0 `session/new`（`{ cwd, mcpServers: [] }`）、`session/resume` / `session/load`、`session/prompt`、`session/update` 通知、`session/cancel` 与 `session/close` 实现完整多轮双向交互与断点续聊。
      - **已踩坑提示（实测验证）**：`--app-data-dir` 必须为相对目录名（不能传绝对路径，否则报 `must not be absolute`）；默认启动 `agy acp --stdio` 不应传入该参数。
+- **作为主宿主的运行环境与隔离事实（本机实测与官方文档核对）**：
+  - **Sidecar 生命周期**：`agy CLI` 不会自动拉起插件 `sidecars/*/sidecar.json`（该机制仅 Antigravity App 支持）；因此 `@noegenesis/harness-agy` 在无外部 Sidecar 时，会在 stdio MCP Server 子进程内自动启动 Embedded Daemon 托管 `wakeup.sock`。
+  - **环境变量隔离（按执行域区分）**：
+    - **`run_command`（Agent 执行的 Shell 命令）**：**包含** `ANTIGRAVITY_LS_ADDRESS`、`ANTIGRAVITY_CSRF_TOKEN`、`ANTIGRAVITY_CONVERSATION_ID`、`ANTIGRAVITY_AGENTAPI_EXE`、`ANTIGRAVITY_PROJECT_ID`；但默认运行在终端沙盒内，阻止访问本地回环 HTTP 端口与工作区 / `/tmp` 之外的 Unix Socket（如 `$PLUGIN_DATA/wakeup.sock`，实测 `connect EPERM`），需 `BypassSandbox` 经用户审批才能直连。
+    - **stdio MCP Server 子进程（Embedded Daemon 所在进程）**：**不包含** `ANTIGRAVITY_LS_ADDRESS` / `ANTIGRAVITY_CSRF_TOKEN`（仅收到 `PLUGIN_ROOT`、`PLUGIN_DATA` 及 `mcp_config.json` 显式声明的 `env`），因此由它拉起的 `agentapi` 与 `delegate_spawn` 子 Agent 进程也均无这些变量，调用 `agentapi send-message` 时必然报错 `ANTIGRAVITY_LS_ADDRESS is not set`。
+    - **命令 Hook 进程（`SessionStart` / `PreInvocation` / `Stop`）**：已通过临时工作区 `.agents/hooks.json` 在 `agy -p` 实测确认——三类 Hook **均完整继承** `ANTIGRAVITY_LS_ADDRESS`、`ANTIGRAVITY_CSRF_TOKEN`、`ANTIGRAVITY_AGENTAPI_EXE`、`ANTIGRAVITY_CONVERSATION_ID`、`ANTIGRAVITY_PROJECT_ID`、`ANTIGRAVITY_APP_DATA_DIR`、`ANTIGRAVITY_TRAJECTORY_ID` 等全部 `ANTIGRAVITY_*` 变量（插件 Hook 另按文档注入 `PLUGIN_ROOT` / `PLUGIN_DATA`），且**不受终端沙盒阻断**，可直接连通插件 `wakeup.sock`（`health` 探测实测成功）。
+  - **后台唤醒真机实测（`agy` `1.6.4`）**：在隔离临时 `NOEMA_WAKEUP_DATA_DIR` 下以剥离全部 `ANTIGRAVITY_*` / `AGENTAPI_BIN` 的 daemon 启动，经 `agy --input-format stream-json --output-format stream-json --print=""` 执行第 1 轮后，Hooks 依次触发 `session-start` → `pre-invocation` → `stop` 并将凭据纯内存同步给 daemon（`agentApiAvailable` 从 `false` 变为 `true`，`state.json` 零明文凭据落盘）。随后对空闲会话触发 `followup`（`run_now` 返回 `wokeUp: true`），观测到 Hook 计数从 `3` 增至 `5`（再次执行 `pre-invocation` → `stop`），证实后台 `agentapi send-message` 可真实唤醒空闲 `agy CLI` 会话。另实测 `agy` `1.6.4` 中 `ANTIGRAVITY_AGENTAPI_EXE` 指向 `agy` 主二进制本身（basename 为 `agy` 而非 `agentapi`），而 `~/.gemini/antigravity-cli/bin/agentapi` 为包装 `exec ".../agy" agentapi "$@"` 的 shell shim；`CliAgentApiClient` 现已同时信任 `agy`/`agy.exe` 并在直调时自动前置 `agentapi` 子命令。
+  - **Hooks 契约约束**：`PreInvocation` Hook 在**每次模型调用前**同步冷启执行（一轮多次工具调用会触发多次，`invocationNum` 为 `0, 1, 2...`）；`Stop` Hook 在由 `Stop` 强制续跑后的下一次停止时会携带 `continuationActive: true`（直至下一条用户消息才重置），且所有 Hook 均同步阻塞 Agent 主循环。
 - **待联调重验项**：
   - `agy acp --stdio` 已完成 `initialize` 与 `session/new` 路由核对；真实模型调用下的 `session/update` 细粒度事件与 `session/request_permission` 需在非沙盒 live 联调时复核。
 

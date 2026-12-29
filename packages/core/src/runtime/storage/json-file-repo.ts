@@ -31,12 +31,36 @@ interface PersistedSnapshot {
  * Reads are synchronous from validated in-memory maps; writes serialize and persist
  * via write-to-temp + atomic rename.
  */
+interface CollectionRecordMap {
+  scripts: ScriptRecord
+  streams: StreamSourceRecord
+  rules: RuleRecord
+  staged: StagedContextRecord
+  delegations: DelegationRecord
+}
+
+type CollectionKey = keyof CollectionRecordMap
+type CollectionMaps = { [K in CollectionKey]: Map<string, CollectionRecordMap[K]> }
+
+function serializeMap<V>(map: ReadonlyMap<string, V>): string {
+  return JSON.stringify(Object.fromEntries(map.entries()))
+}
+
 export class JsonFileWakeupRepository implements WakeupRepository {
-  private readonly scripts = new Map<string, ScriptRecord>()
-  private readonly streams = new Map<string, StreamSourceRecord>()
-  private readonly rules = new Map<string, RuleRecord>()
-  private readonly staged = new Map<string, StagedContextRecord>()
-  private readonly delegations = new Map<string, DelegationRecord>()
+  private readonly collections: CollectionMaps = {
+    scripts: new Map<string, ScriptRecord>(),
+    streams: new Map<string, StreamSourceRecord>(),
+    rules: new Map<string, RuleRecord>(),
+    staged: new Map<string, StagedContextRecord>(),
+    delegations: new Map<string, DelegationRecord>(),
+  }
+  private readonly serialized: Record<CollectionKey, string> = {
+    scripts: '{}',
+    streams: '{}',
+    rules: '{}',
+    staged: '{}',
+    delegations: '{}',
+  }
   private writeChain: Promise<void> = Promise.resolve()
   private tmpSeq = 0
 
@@ -62,71 +86,67 @@ export class JsonFileWakeupRepository implements WakeupRepository {
     const parsed = JSON.parse(raw) as Partial<PersistedSnapshot>
     for (const value of Object.values(parsed.scripts ?? {})) {
       const record = parseScriptRecord(value)
-      this.scripts.set(record.id, record)
+      this.collections.scripts.set(record.id, record)
     }
     for (const value of Object.values(parsed.streamSources ?? {})) {
       const record = parseStreamSourceRecord(value)
-      this.streams.set(record.id, record)
+      this.collections.streams.set(record.id, record)
     }
     for (const value of Object.values(parsed.rules ?? {})) {
       const record = parseRuleRecord(value)
-      this.rules.set(record.id, record)
+      this.collections.rules.set(record.id, record)
     }
     for (const value of Object.values(parsed.stagedContexts ?? {})) {
       const record = parseStagedContextRecord(value)
-      this.staged.set(record.id, record)
+      this.collections.staged.set(record.id, record)
     }
     for (const value of Object.values(parsed.delegations ?? {})) {
       const record = parseDelegationRecord(value)
-      this.delegations.set(record.id, record)
+      this.collections.delegations.set(record.id, record)
     }
+    this.serialized.scripts = serializeMap(this.collections.scripts)
+    this.serialized.streams = serializeMap(this.collections.streams)
+    this.serialized.rules = serializeMap(this.collections.rules)
+    this.serialized.staged = serializeMap(this.collections.staged)
+    this.serialized.delegations = serializeMap(this.collections.delegations)
   }
 
-  private persist<R>(
-    prepare: (draft: {
-      scripts: Map<string, ScriptRecord>
-      streams: Map<string, StreamSourceRecord>
-      rules: Map<string, RuleRecord>
-      staged: Map<string, StagedContextRecord>
-      delegations: Map<string, DelegationRecord>
-    }) => { readonly changed: boolean; readonly result: R },
+  private persistCollection<K extends CollectionKey, R>(
+    key: K,
+    prepare: (draft: Map<string, CollectionRecordMap[K]>) => {
+      readonly changed: boolean
+      readonly result: R
+    },
   ): Promise<R> {
     const job = this.writeChain.then(async (): Promise<R> => {
-      const draft = {
-        scripts: new Map(this.scripts),
-        streams: new Map(this.streams),
-        rules: new Map(this.rules),
-        staged: new Map(this.staged),
-        delegations: new Map(this.delegations),
-      }
+      const live: Map<string, CollectionRecordMap[K]> = this.collections[key]
+      const draft = new Map<string, CollectionRecordMap[K]>(live)
       const { changed, result } = prepare(draft)
       if (!changed) {
         return result
       }
-      const snapshot: PersistedSnapshot = {
-        version: 1,
-        scripts: Object.fromEntries(draft.scripts.entries()),
-        streamSources: Object.fromEntries(draft.streams.entries()),
-        rules: Object.fromEntries(draft.rules.entries()),
-        stagedContexts: Object.fromEntries(draft.staged.entries()),
-        delegations: Object.fromEntries(draft.delegations.entries()),
-      }
+      const nextCollectionJson = serializeMap(draft)
+      const scriptsJson = key === 'scripts' ? nextCollectionJson : this.serialized.scripts
+      const streamsJson = key === 'streams' ? nextCollectionJson : this.serialized.streams
+      const rulesJson = key === 'rules' ? nextCollectionJson : this.serialized.rules
+      const stagedJson = key === 'staged' ? nextCollectionJson : this.serialized.staged
+      const delegationsJson =
+        key === 'delegations' ? nextCollectionJson : this.serialized.delegations
+      const payload = `{"version":1,"scripts":${scriptsJson},"streamSources":${streamsJson},"rules":${rulesJson},"stagedContexts":${stagedJson},"delegations":${delegationsJson}}`
+
       await mkdir(dirname(this.filePath), { recursive: true })
       this.tmpSeq += 1
       const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.${this.tmpSeq}.tmp`
       try {
-        await writeFile(tmpPath, JSON.stringify(snapshot, null, 2), 'utf8')
+        await writeFile(tmpPath, payload, 'utf8')
         await rename(tmpPath, this.filePath)
       } catch (error: unknown) {
         await unlink(tmpPath).catch(() => {})
         throw error
       }
-      // Commit to live in-memory maps strictly after atomic rename succeeds.
-      this.replaceMap(this.scripts, draft.scripts)
-      this.replaceMap(this.streams, draft.streams)
-      this.replaceMap(this.rules, draft.rules)
-      this.replaceMap(this.staged, draft.staged)
-      this.replaceMap(this.delegations, draft.delegations)
+      // Commit to live in-memory map & serialized cache strictly after atomic rename succeeds.
+      this.collections[key] = draft as CollectionMaps[K]
+      this.serialized[key] = nextCollectionJson
       return result
     })
     this.writeChain = job.then(
@@ -136,122 +156,117 @@ export class JsonFileWakeupRepository implements WakeupRepository {
     return job
   }
 
-  private replaceMap<K, V>(target: Map<K, V>, next: Map<K, V>): void {
-    target.clear()
-    for (const [k, v] of next.entries()) {
-      target.set(k, v)
-    }
-  }
-
   listScripts(): ScriptRecord[] {
-    return [...this.scripts.values()]
+    return [...this.collections.scripts.values()]
   }
 
   getScript(id: string): ScriptRecord | undefined {
-    return this.scripts.get(id)
+    return this.collections.scripts.get(id)
   }
 
   putScript(record: ScriptRecord): Promise<void> {
-    return this.persist((draft) => {
-      draft.scripts.set(record.id, record)
+    return this.persistCollection('scripts', (draft) => {
+      draft.set(record.id, record)
       return { changed: true, result: undefined }
     })
   }
 
   deleteScript(id: string): Promise<boolean> {
-    return this.persist((draft) => {
-      const deleted = draft.scripts.delete(id)
+    return this.persistCollection('scripts', (draft) => {
+      const deleted = draft.delete(id)
       return { changed: deleted, result: deleted }
     })
   }
 
   listStreamSources(): StreamSourceRecord[] {
-    return [...this.streams.values()]
+    return [...this.collections.streams.values()]
   }
 
   getStreamSource(id: string): StreamSourceRecord | undefined {
-    return this.streams.get(id)
+    return this.collections.streams.get(id)
   }
 
   putStreamSource(record: StreamSourceRecord): Promise<void> {
-    return this.persist((draft) => {
-      draft.streams.set(record.id, record)
+    return this.persistCollection('streams', (draft) => {
+      draft.set(record.id, record)
       return { changed: true, result: undefined }
     })
   }
 
   deleteStreamSource(id: string): Promise<boolean> {
-    return this.persist((draft) => {
-      const deleted = draft.streams.delete(id)
+    return this.persistCollection('streams', (draft) => {
+      const deleted = draft.delete(id)
       return { changed: deleted, result: deleted }
     })
   }
 
   listRules(): RuleRecord[] {
-    return [...this.rules.values()]
+    return [...this.collections.rules.values()]
   }
 
   getRule(id: string): RuleRecord | undefined {
-    return this.rules.get(id)
+    return this.collections.rules.get(id)
   }
 
   putRule(record: RuleRecord): Promise<void> {
-    return this.persist((draft) => {
-      draft.rules.set(record.id, record)
+    return this.persistCollection('rules', (draft) => {
+      draft.set(record.id, record)
       return { changed: true, result: undefined }
     })
   }
 
   deleteRule(id: string): Promise<boolean> {
-    return this.persist((draft) => {
-      const deleted = draft.rules.delete(id)
+    return this.persistCollection('rules', (draft) => {
+      const deleted = draft.delete(id)
       return { changed: deleted, result: deleted }
     })
   }
 
   listStagedContexts(scopeKey?: string): StagedContextRecord[] {
-    const items = [...this.staged.values()]
+    const items = [...this.collections.staged.values()]
     const filtered =
       scopeKey === undefined ? items : items.filter((item) => item.scopeKey === scopeKey)
     return filtered.sort((a, b) => a.createdAt.localeCompare(b.createdAt))
   }
 
   putStagedContext(record: StagedContextRecord): Promise<void> {
-    return this.persist((draft) => {
-      draft.staged.set(record.id, record)
+    return this.persistCollection('staged', (draft) => {
+      draft.set(record.id, record)
       return { changed: true, result: undefined }
     })
   }
 
   deleteStagedContexts(ids: readonly string[]): Promise<void> {
     if (ids.length === 0) return Promise.resolve()
-    return this.persist((draft) => {
+    return this.persistCollection('staged', (draft) => {
       let changed = false
       for (const id of ids) {
-        if (draft.staged.delete(id)) changed = true
+        if (draft.delete(id)) changed = true
       }
       return { changed, result: undefined }
     })
   }
 
   listDelegations(): DelegationRecord[] {
-    return [...this.delegations.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    return [...this.collections.delegations.values()].sort((a, b) =>
+      a.createdAt.localeCompare(b.createdAt),
+    )
   }
 
   getDelegation(id: string): DelegationRecord | undefined {
-    return this.delegations.get(id)
+    return this.collections.delegations.get(id)
   }
 
   putDelegation(record: DelegationRecord): Promise<void> {
-    return this.persist((draft) => {
-      draft.delegations.set(record.id, record)
+    return this.persistCollection('delegations', (draft) => {
+      draft.set(record.id, record)
       return { changed: true, result: undefined }
     })
   }
 
   deleteDelegation(id: string): Promise<boolean> {
-    return this.persist((draft) => {
-      const deleted = draft.delegations.delete(id)
+    return this.persistCollection('delegations', (draft) => {
+      const deleted = draft.delete(id)
       return { changed: deleted, result: deleted }
     })
   }

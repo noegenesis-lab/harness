@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { evaluateBuiltinTrigger } from '../src/domain/builtin-triggers.js'
 import { composeWakeupMessage } from '../src/domain/context-composer.js'
 import { parseContextProviderOutput, parseScriptDecision } from '../src/domain/decision.js'
 import {
@@ -21,7 +22,7 @@ import {
   stagedContextRecordValidator,
   streamSourceRecordValidator,
 } from '../src/domain/schema.js'
-import type { RuleRecord } from '../src/domain/types.js'
+import { DEFAULT_DELEGATION_NOTIFY_PREVIEW_CHARS, type RuleRecord } from '../src/domain/types.js'
 
 function makeRule(overrides: Partial<RuleRecord> = {}): RuleRecord {
   return {
@@ -253,5 +254,121 @@ describe('domain/context-composer & schema', () => {
         createdAt: '2026-12-02T00:00:00.000Z',
       }).success,
     ).toBe(true)
+  })
+})
+
+describe('domain/builtin-triggers delegation_notify envelope caps', () => {
+  it('caps on_turn inline preview to DEFAULT_DELEGATION_NOTIFY_PREVIEW_CHARS with read_output hint and preserves short outputs verbatim', () => {
+    const longOutput = 'A'.repeat(1_200)
+    const longDecision = evaluateBuiltinTrigger('delegation_notify', {
+      ruleId: 'r-on-turn',
+      ruleName: 'notify',
+      sessionId: 'sess-1',
+      now: '2026-12-17T00:00:00.000Z',
+      triggerKind: 'event',
+      params: { mode: 'on_turn', delegationId: 'del-1' },
+      state: {},
+      stagedContextCount: 0,
+      incomingEvents: [
+        {
+          source: 'delegation:del-1',
+          type: 'turn_settled',
+          occurredAt: '2026-12-17T00:00:00.000Z',
+          payload: {
+            delegationId: 'del-1',
+            harness: 'pi',
+            status: 'idle',
+            turnIndex: 2,
+            ok: true,
+            outputPreview: longOutput,
+            outputFilePath: '/tmp/delegations/del-1/turn-2.txt',
+          },
+        },
+      ],
+    })
+
+    expect(longDecision.action).toBe('followup')
+    const content = longDecision.context?.[0]?.content ?? ''
+    expect(content).toContain('fullOutputPath: /tmp/delegations/del-1/turn-2.txt')
+    expect(content).toContain('A'.repeat(DEFAULT_DELEGATION_NOTIFY_PREVIEW_CHARS))
+    expect(content).not.toContain('A'.repeat(DEFAULT_DELEGATION_NOTIFY_PREVIEW_CHARS + 1))
+    expect(content).toContain('delegate_manage(action: "read_output"')
+    expect(content).toContain('del-1')
+    expect(content).toContain('turnIndex: 2')
+
+    const shortDecision = evaluateBuiltinTrigger('delegation_notify', {
+      ruleId: 'r-on-turn',
+      ruleName: 'notify',
+      sessionId: 'sess-1',
+      now: '2026-12-17T00:00:00.000Z',
+      triggerKind: 'event',
+      params: { mode: 'on_turn', delegationId: 'del-1' },
+      state: {},
+      stagedContextCount: 0,
+      incomingEvents: [
+        {
+          source: 'delegation:del-1',
+          type: 'turn_settled',
+          occurredAt: '2026-12-17T00:00:00.000Z',
+          payload: {
+            delegationId: 'del-1',
+            harness: 'pi',
+            status: 'idle',
+            turnIndex: 1,
+            ok: true,
+            outputPreview: 'short verbatim reply',
+          },
+        },
+      ],
+    })
+    const shortContent = shortDecision.context?.[0]?.content ?? ''
+    expect(shortContent).toContain('short verbatim reply')
+    expect(shortContent).not.toContain('truncated')
+  })
+
+  it('caps on_group_settled member preview to 400 chars with read_output hint', () => {
+    const decision = evaluateBuiltinTrigger('delegation_notify', {
+      ruleId: 'r-grp',
+      ruleName: 'group notify',
+      sessionId: 'sess-1',
+      now: '2026-12-17T00:00:00.000Z',
+      triggerKind: 'event',
+      params: { mode: 'on_group_settled', groupId: 'g1', parentSessionId: 'sess-1' },
+      state: {},
+      stagedContextCount: 0,
+      incomingEvents: [
+        {
+          source: 'delegation:del-g1',
+          type: 'turn_settled',
+          occurredAt: '2026-12-17T00:00:00.000Z',
+          payload: {
+            delegationId: 'del-g1',
+            parentSessionId: 'sess-1',
+            groupId: 'g1',
+            harness: 'codex',
+            status: 'idle',
+            turnIndex: 1,
+            ok: true,
+            outputPreview: 'B'.repeat(550),
+            groupSummary: {
+              total: 1,
+              starting: 0,
+              running: 0,
+              idle: 1,
+              closed: 0,
+              cancelled: 0,
+              failed: 0,
+            },
+          },
+        },
+      ],
+    })
+
+    expect(decision.action).toBe('followup')
+    const content = decision.context?.[0]?.content ?? ''
+    expect(content).toContain('B'.repeat(400))
+    expect(content).not.toContain('B'.repeat(401))
+    expect(content).toContain('truncated 150 chars')
+    expect(content).toContain('delegate_manage(action: "read_output"')
   })
 })

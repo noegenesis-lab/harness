@@ -2,7 +2,7 @@
 
 ## 技术栈选型
 
-以下选型依据工程默认规范与 DSH 宿主运行时约束确定：
+以下选型依据工程默认规范与多宿主（`dsh` / `pi` / `agy` / `codex`）运行时约束确定：
 
 | 层次 | 选型 | 驱动需求与取舍原因 |
 | --- | --- | --- |
@@ -10,11 +10,11 @@
 | 包管理 | **pnpm** | 与 DSH 插件打包/安装链路及前端工程约定保持一致。 |
 | 代码规范与格式化 | **Biome** | 单工具同时负责 lint 与 format，配置统一；采用 2 空格缩进、单引号，`.ts`/`.tsx` 文件名使用 `kebab-case`。 |
 | 类型检查与构建 | **`tsrs`** | 统一使用 `tsrs`（Oxc 生态的 Rust 移植版 TypeScript 编译器）承担类型检查（`tsrs --noEmit -p tsconfig.json`）与严格模式 ESM 构建输出（`tsrs -p tsconfig.json`，输出 `.js` + `.d.ts` + `.js.map`），不保留冗余 `typescript`/`tsc` 依赖，保证 DSH Desktop / CLI 零运行时转译即可加载。 |
-| 单元测试 | **Vitest** | 原生支持 TS + ESM，适合对 `domain/` 纯逻辑与存储适配做快速回归验证。 |
-| 结构化运行态持久化 | **DSH `ctx.storageDomain`**（`@deepseek-ai/dsh-storage-domain`） | DSH 官方持久化方案，Zod Schema 校验、内存同步读、写入即落盘 SQLite/JSON、原生跟随插件卸载与热重载；无需在 DSH 插件内额外引入独立数据库引擎（如未来抽离为脱离 DSH 的独立本地守护进程，再优先评估嵌入式 Turso Database）。 |
+| 单元测试 | **Vitest** | 原生支持 TS + ESM，适合对 `domain/` 纯逻辑与存储适配做快速回归验证。全仓 lint / build / typecheck / test 统一通过 [package.json](../package.json) 中的 `pnpm run check` 执行。 |
+| 结构化运行态持久化 | **DSH `ctx.storageDomain` / `JsonFileWakeupRepository`** | DSH 宿主走官方 `ctx.storageDomain`（Zod Schema 校验、内存同步读、按 key 落盘并跟随插件热重载）；Pi / AGY / Codex 宿主走 `JsonFileWakeupRepository`（内存同步读，写入通过串行化 temp + atomic rename 落盘至各自数据目录）。后续增量存储与历史归档待办见 [.agents/todos/](todos/)。 |
 | 可复用脚本资产持久化 | **本地文件系统（透明文件）** | 脚本源码以普通文件落盘，Agent 可直接用常规读写、编辑与 Shell 工具编写、复用、组合与调试，不锁死在黑盒数据库里。 |
 | 规则脚本执行器 | **通用子进程运行器** | 规则脚本需要自由调用 `qq-cli` 等本地基建 CLI 或任意工具，且不限定脚本语言（JS/TS/Python/Shell/可执行文件）。JS/TS 默认复用当前 Node/Electron 运行时（`ELECTRON_RUN_AS_NODE=1`）执行，避免额外环境依赖。 |
-| Web 管理 UI（后续阶段） | **React + TypeScript（DSH Client Slots）** | 一期先交付 Host 插件与 Agent 工具面；后续按需通过 DSH Client Slot 扩展，使用宿主 `--dsw-alias-*` 主题 token，禁止 iframe。 |
+| Web 管理 UI（后续按需） | **React + TypeScript（DSH Client Slots）** | 后续按需通过 DSH Client Slot 扩展，使用宿主 `--dsw-alias-*` 主题 token，禁止 iframe。 |
 
 ## Monorepo 包结构与依赖方向
 
@@ -33,4 +33,4 @@
 1. **禁止外部通道直连唤醒**：任何外部事件/平台适配代码都不得直接调用宿主的 `followup` / `steer`（如 DSH `agent.followup()` 或 Pi `pi.sendUserMessage()`），只能写入上下文或触发规则评估服务。
 2. **禁止污染 DSH Session log**：禁止通过 `Session.append()` 写入未注册的自定义事件类型（会导致 Session 无法重开，详见 [.agents/evidence/dsh-host-api.md](evidence/dsh-host-api.md)）。
 3. **禁止 `packages/core` 引入宿主依赖**：`packages/core` 禁止依赖 DSH、Pi 或任何特定宿主 SDK；`domain/` 禁止依赖文件系统或 `node:child_process`。
-4. **禁止轮询 Agent 状态**：等待执行槽位释放必须订阅宿主 durable/生命周期事件（DSH `turn/end`、Pi `agent_end`），不轮询状态。
+4. **禁止轮询 Agent 状态**：等待执行槽位释放必须订阅宿主 durable/生命周期事件（DSH `turn/end`、Pi `agent_end`、AGY / Codex `Stop` Hook），不轮询状态。
