@@ -28,7 +28,7 @@
 - **宿主包降级为薄接入壳**：
   - **AGY / Codex**：无状态 MCP 代理 + CLI Hooks 透传请求至中心 Daemon，不再各自起嵌入式服务。
   - **DSH / Pi**：薄插件维持与中心 Daemon 的长连接，使中心 Daemon 能反向调用宿主原生的 `agent.followup()` / `pi.sendUserMessage()`。
-- **AGY CLI 凭据同步路径**：依据 [cross-harness-runtime.md](../evidence/cross-harness-runtime.md) 实测结果，AGY CLI 的 `SessionStart` / `PreInvocation` / `Stop` 命令 Hook 完整继承 `ANTIGRAVITY_LS_ADDRESS`、`ANTIGRAVITY_CSRF_TOKEN`、`ANTIGRAVITY_AGENTAPI_EXE` 且可直连 `wakeup.sock`。Hook 每次调用可顺带将 `(conversationId, lsAddress, csrfToken, agentApiExe)` 注册进 Daemon **纯内存路由表**（不落盘明文 token），供 `agentapi` 后台唤醒使用。
+- **AGY CLI 凭据同步路径**：依据 [cross-harness-runtime.md](../evidence/cross-harness-runtime.md) 实测结果，AGY CLI 的 `SessionStart` / `PreInvocation` / `Stop` 命令 Hook 完整继承 `ANTIGRAVITY_LS_ADDRESS`、`ANTIGRAVITY_CSRF_TOKEN`、`ANTIGRAVITY_AGENTAPI_EXE` 且可直连 `wakeup.sock`。`@noegenesis/harness-agy` 现已在嵌入式/Sidecar daemon 中实现该纯内存路由表注册（不落盘明文 token），中心 `noema daemon` 可沿用同一机制统一纳管。
 - **统一内部委派目标**：`RuleTarget` 在 `{ kind: 'session', host?, sessionId }` 与 `{ kind: 'new' }` 之外，新增 **`{ kind: 'delegation', delegationId }`**——当唤醒目标本身是中心 Daemon 托管的子 Agent 时，直接调用其内存 `DelegationSessionHandle.send()`，绕过各宿主 CLI 异步唤醒差异。
 
 ### 2.2 多级递归委派（L0 → L1 → L2）与安全护栏
@@ -43,12 +43,12 @@
 - **全 Driver 遥测落地**：`DelegationTurnRecord` 落地 `TurnMetrics`（`durationMs`、`inputTokens`、`outputTokens`、`cacheTokens`、`costUsd`、`toolCallCount`、`model`），由 `PiRpcDriver`、`DshRpcDriver`、`AgyAcpDriver`、`CodexAppServerDriver` 在结算时提取写入。
 - **人机双视图分离**：
   - **大盘 UI（给人类）**：展示全局 DAG 工作关系图、多维统计报表与实时流日志，支持点击节点按需查看完整落盘输出，并支持直接由 Daemon 托管 L0 总控会话（与外部 CLI/App 发起 L0 两种入口并存）。
-  - **MCP 工具面（给各层 Agent）**：严格维持轻量化摘要、有界输出与按需分段读取（具体整改见 [context-and-agy-efficiency.md](../todos/context-and-agy-efficiency.md)），防止 L2 → L1 → L0 逐级放大撑爆上下文。
+  - **MCP 工具面（给各层 Agent）**：严格维持轻量化摘要、有界输出与按需分段读取（核心工具瘦身已在 [autonomous-wakeup.md](../specs/autonomous-wakeup.md) 落地），防止 L2 → L1 → L0 逐级放大撑爆上下文。
 
 ---
 
 ## 3. 建议分阶段落地顺序
 
-1. **Phase 1 — 核心止血与契约补全**：落地 [context-and-agy-efficiency.md](../todos/context-and-agy-efficiency.md) 中的 `core` P0/P1（工具输出瘦身、拆锁与快关闭、血缘与遥测字段预留）以及 `packages/agy` 的 Hook LS 凭据内存注册。
+1. **Phase 1 — 核心止血与契约补全**：工具输出瘦身、拆锁快关闭及 `packages/agy` Hook LS 凭据内存注册已落地；剩余需补齐血缘与遥测字段预留（`rootRunId`、`parentDelegationId`、`TurnMetrics`）并完成空闲 `agy CLI` 真机唤醒复核（见 [context-and-agy-efficiency.md](../todos/context-and-agy-efficiency.md)）。
 2. **Phase 2 — 中心 Daemon 与多级递归**：新增 `packages/daemon`（单实例 CLI + SQLite + HTTP/SSE + `{ kind: 'delegation' }` 路由），迁移薄宿主接入并实测 `L0 → L1 → L2` 树形协作。
 3. **Phase 3 — Agent 大盘前端**：挂载基于 HTTP + SSE/WS 的 DAG 工作关系图与数据报表视图，支持人工干预（`steer` / `abort` / 级联 `cancel`）。

@@ -23,10 +23,10 @@
    - 所有子端事件统一通过 `WakeupService.ingestContextEvent()` 注入标准 `ContextEvent`（`source: "delegation:<delegationId>"`），由父 Agent 预设（或委派时自动绑定的可编辑）规则脚本决定 `noop` / `stage` / `inject` / `followup` / `steer`。
 2. **区分“本轮收敛”与“委派结案”**：
    - 子 Agent 跑完一轮进入 `idle`（保持进程存活与上下文，等待父 Agent 决定继续追问还是结束），而不是自动销毁；仅当父 Agent 显式关闭（`close`）、取消（`cancel`）或进程异常终止时进入终态。
-2. **最大自由度与最小护栏**：
+3. **最大自由度与最小护栏**：
    - 内置 `pi`、`agy`、`dsh`、`codex` 四个开箱即用的 Harness Driver，同时提供通用 `custom` Driver（支持常驻 JSONL 或按轮 resume 命令模板），允许接入任意本地 Agent CLI（如自定义 `claude` 或自写脚本）。
    - 护栏默认保持轻量/可选（如透传 `NOEMA_DELEGATION_DEPTH` 供可选 `maxDepth` 检查、可选每轮超时），不硬编码“保姆式”限制。
-3. **宿主无关核心边界**：
+4. **宿主无关核心边界**：
    - `DelegationService`、持久化模型、`DelegationDriver` 接口、内置 stdio Driver 与工具定义全部放在 `packages/core`；各宿主包（`dsh`、`agy`、`pi`、`codex`）只负责注册新增工具、透传 `sessionId`（以及 `packages/core` 内置零依赖的 `dsh-rpc-plugin`）。
 
 ---
@@ -197,7 +197,7 @@ export interface DelegationDriver {
 ### 当前交互边界与上下文现状
 
 - **提取范围（非子 Agent 全量上下文）**：内置 Driver 仅提取子 Agent **当轮 assistant 最终回复文本**（`pi` / `dsh` 取当轮最后一条 assistant 文本，`agy` / `codex` 拼接当轮非 commentary assistant 文本，`custom oneshot` 取命令 stdout），**不包含**子 Agent 内部工具调用明细与历史轮次轨迹；超过 `4096 chars` 截断为 `outputPreview` 并落盘全文。
-- **与 `send_message` 模式的核心差异**：子 Agent 没有可主动调用的 `send_message` 工具，只能在每轮收敛（`turn_settled` / `failed` / `exited`）时被动通过最终回复触发父端规则（运行中 `progress` 事件会被内置 `delegation_notify` 忽略）；且默认将最多 4 KiB 原始回复正文直接内联进 `followup`（`on_group_settled` 并行 `N` 个子任务即一次性注入最多 `N × 4 KiB`），叠加 `delegate_manage` 返回全量历史 `turns[]` 预览，导致同一段子输出在父上下文中被重复灌入。相关收敛改造跟踪于 [context-and-agy-efficiency.md](../todos/context-and-agy-efficiency.md)。
+- **与 `send_message` 模式的核心差异**：子 Agent 暂无可主动调用的 `send_message` 工具，只能在每轮收敛（`turn_settled` / `failed` / `exited`）时被动通过最终回复触发父端规则（运行中 `progress` 事件会被内置 `delegation_notify` 忽略）。父端展示已收敛为轻量摘要与有界内联预览：`delegation_notify` 默认裁剪为单任务 `600` 字符、组聚合每成员 `400` 字符，并附带 `fullOutputPath` 与 `read_output` 分段读取提示；`delegate_manage(list)` 默认仅返回活跃态或当前会话的轻量摘要。是否补充子 Agent 运行中主动汇报原语见 [context-and-agy-efficiency.md](../todos/context-and-agy-efficiency.md)。
 
 ---
 
@@ -212,8 +212,8 @@ export interface DelegationDriver {
    - 向已有委派发送后续消息，实现多轮双向交互（若子进程因宿主重启已退出但保留了 `remoteSessionId`，自动按 resume 冷恢复）。
    - 主要参数：`delegationId`、`message`、`mode?: 'prompt' | 'steer' | 'followup'`。
 3. **`delegate_manage`**
-   - 管理与观测委派任务：`action: 'list' | 'get' | 'read_output' | 'abort' | 'close' | 'cancel'`。
-   - `get` 返回状态、轮次摘要与 `remoteSessionId`；`read_output` 按轮次读取完整落盘输出；`abort` 中止当前轮但保留会话可继续发消息；`close`/`cancel` 彻底结案（分别标记为 `closed`/`cancelled`）、停止子进程并停用关联的自动通知规则。
+   - 管理与观测委派任务：`action: 'list' | 'get' | 'read_output' | 'wait' | 'abort' | 'close' | 'cancel' | 'prune'`。
+   - `list` 默认返回当前会话/活跃态的轻量摘要（支持 `includeClosed` / `allSessions` / `limit`）；`get` 返回状态、轮次摘要与 `remoteSessionId`；`read_output` 支持 `offset` / `maxChars` / `tail` 有界分段读取完整落盘输出；`wait` 提供事件驱动的有界等待；`abort` 中止当前轮但保留会话可继续发消息；`close`/`cancel` 支持单条或按 `groupId` / `delegationIds` 批量结案、返回轻量回执并停用关联的自动通知规则；`prune` 清理终态历史记录与磁盘残留输出。
 
 ---
 

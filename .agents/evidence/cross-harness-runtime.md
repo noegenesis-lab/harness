@@ -58,7 +58,7 @@
   - **Hooks 契约约束**：`PreInvocation` Hook 在**每次模型调用前**同步冷启执行（一轮多次工具调用会触发多次，`invocationNum` 为 `0, 1, 2...`）；`Stop` Hook 在由 `Stop` 强制续跑后的下一次停止时会携带 `continuationActive: true`（直至下一条用户消息才重置），且所有 Hook 均同步阻塞 Agent 主循环。
 - **待联调重验项**：
   - `agy acp --stdio` 已完成 `initialize` 与 `session/new` 路由核对；真实模型调用下的 `session/update` 细粒度事件与 `session/request_permission` 需在非沙盒 live 联调时复核。
-  - 已明确 Hook 可拿到 LS 凭据并直连 `wakeup.sock`，但尚未实测将 Hook 采集的 `(ANTIGRAVITY_LS_ADDRESS, ANTIGRAVITY_CSRF_TOKEN)` 透传给 daemon 后，后台 `agentapi send-message` 对空闲 `agy CLI` 会话的真实唤醒表现。
+  - Hook 到 daemon 的纯内存 LS 凭据同步与 mock 集成测试已落地，但尚未在非沙盒真机上实测后台 `agentapi send-message` 对空闲 `agy CLI` 会话的端到端唤醒表现。
 
 ### 3. DeepSeek Harness (`dsh`)
 
