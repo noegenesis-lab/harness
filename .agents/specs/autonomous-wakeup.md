@@ -101,7 +101,7 @@ interface WakeupScriptDecision {
 | `followup` | **是** | 1) 按需执行关联的 Context Scripts 延迟物化上下文；2) 合并本次上下文与待消费的 `staged` 上下文；3) 附带唤醒元信息（`ruleId`、`triggerKind`、原因）；4) 目标 Session 若未激活则按宿主能力恢复并唤醒开启新 turn。 |
 | `steer` | **是** | 同 `followup` 组装上下文与恢复逻辑，调用宿主 `steer` 原语（运行中在下一 step 边界介入，休眠时直接唤醒；不支持异步 mid-step steer 的宿主如 AGY / Codex 退化为排队唤醒）。 |
 
-> **各宿主唤醒派发差异**：DSH 与 Pi 支持同进程内直调 `agent.followup()` / `pi.sendUserMessage()`；Codex 走独立常驻 daemon + `codex queue --resume` 及 `Stop` Hook；AGY App Sidecar 直接使用 `agentapi`，而 `agy` CLI 的 MCP 子进程缺少 `ANTIGRAVITY_LS_ADDRESS`，目前通过 `SessionStart`/`PreInvocation`/`Stop` Hook 将按会话隔离的 LS 凭据纯内存同步给 daemon（已于 `agy` `1.6.4` 真机实测唤醒空闲会话成功；无可用凭据或确定性发送失败时自动降级进 `PreInvocation` 队列，详见 [cross-harness-runtime.md](../evidence/cross-harness-runtime.md)）。
+> **各宿主唤醒派发差异**：DSH 与 Pi 支持同进程内直调 `agent.followup()` / `pi.sendUserMessage()`；Codex 走独立常驻 daemon + `codex queue --resume` 及 `Stop` Hook；AGY App Sidecar 直接使用 `agentapi`，而在用户终端直接启动的 `agy CLI` 中，MCP 子进程与 Hooks 均无法拿到 `ANTIGRAVITY_LS_ADDRESS` / `CSRF`，空闲后台 `followup` 自动降级进 `PreInvocation` 队列、`turn_end` 走 `Stop` Hook（详见 [cross-harness-runtime.md](../evidence/cross-harness-runtime.md)）。后续由单一中心 `noema daemon` 统一纳管跨宿主调度与托管 L0 会话，见 [central-daemon.md](central-daemon.md)。
 
 **防重入约定**：同一目标 Session 上，若该规则触发的上一轮尚未结束（以宿主 turn 结束信号为准：DSH `turn/end`、Pi `agent_end`、AGY / Codex `Stop` Hook），默认等待其收敛后再派发新的 `followup`，避免同一规则在 Agent 处理中重复堆叠唤醒（`steer` 除外）。
 
@@ -116,7 +116,7 @@ interface WakeupScriptDecision {
 - `wakeup_rule_control`：暂停、恢复、删除规则，或手动触发一次评估。
 - `wakeup_rule_test`：**Dry-run 试跑**——真实执行一次规则脚本与关联上下文脚本，返回解析后的 `decision`、拟注入上下文预览、耗时与 `stderr`，但**不发送 `followup`/`inject`、不覆盖真实 `state`**。
 
-> **最小上下文与有界输出**：`delegate_manage(action: "list")` 与 `wakeup_rule_list` 默认返回轻量摘要并收敛作用域/已结束记录；`close`/`cancel`/`abort` 返回轻量回执并支持批量关闭与 `prune` 清理；`read_output` 支持 `offset`/`maxChars`/`tail` 有界分页；`wakeup_rule_test` 去除了上下文重复输出；`delegation_notify` 默认裁剪短预览并提示按需分段读取；四套宿主适配器统一使用紧凑 `JSON.stringify`。剩余待办见 [context-and-agy-efficiency.md](../todos/context-and-agy-efficiency.md)。
+> **最小上下文与有界输出**：`delegate_manage(action: "list")` 与 `wakeup_rule_list` 默认返回轻量摘要并收敛作用域/已结束记录；`close`/`cancel`/`abort` 返回轻量回执并支持批量关闭与 `prune` 清理；`read_output` 支持 `offset`/`maxChars`/`tail` 有界分页；`wakeup_rule_test` 去除了上下文重复输出；`delegation_notify` 默认裁剪短预览并提示按需分段读取；四套宿主适配器统一使用紧凑 `JSON.stringify`。后续演进见 [todos/central-daemon.md](../todos/central-daemon.md)。
 
 ## 验收标准
 

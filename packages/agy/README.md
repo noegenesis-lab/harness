@@ -11,9 +11,9 @@ Built strictly on Antigravity's official customization primitives—**Sidecar**,
 - **Sidecar daemon** (`sidecars/wakeup-daemon/sidecar.json`): In **Antigravity App**, runs persistently alongside Antigravity, hosting the rule scheduler, managed foreground CLI streams (`ndjson`/`line`), atomic JSON state (`$PLUGIN_DATA/state.json`), and a local Unix socket (`$PLUGIN_DATA/wakeup.sock`).
 - **MCP Server with Embedded Fallback** (`mcp_config.json`): Exposes all nine tools (six `wakeup_*` + three `delegate_*`) over stdio and forwards calls to the external Sidecar over local IPC. In **`agy` CLI** (where Antigravity does not auto-launch plugin Sidecars), the MCP server automatically detects that no external Sidecar is running and hosts the embedded wakeup + delegation daemon and `wakeup.sock` in-process so timers, managed streams, delegated subagents, and Hooks work out of the box.
 - **Hooks** (`hooks.json`):
-  - `SessionStart`: Registers the active conversation ID and syncs per-conversation LS credentials strictly in memory to the daemon.
-  - `PreInvocation`: Tracks the active conversation ID, refreshes in-memory LS credentials, drains non-waking `inject` context queued by the daemon, and injects it as `injectSteps` before the next model step.
-  - `Stop`: Refreshes in-memory LS credentials and notifies the daemon of `turn_end`; if a `turn_end` rule decides to continue (and the turn was not user-canceled or already in a continuation), returns `{ "decision": "continue", "reason": "..." }` inline.
+  - `SessionStart`: Registers the active conversation ID and stores any LS credentials present in the Hook environment strictly in memory.
+  - `PreInvocation`: Tracks the active conversation ID, refreshes any inherited in-memory LS credentials, drains non-waking `inject` context (including degraded background wakeups) queued by the daemon, and injects it as `injectSteps` before the next model step.
+  - `Stop`: Refreshes any inherited in-memory LS credentials and notifies the daemon of `turn_end`; if a `turn_end` rule decides to continue (and the turn was not user-canceled or already in a continuation), returns `{ "decision": "continue", "reason": "..." }` inline.
 - **Background Followups (`agentapi`)**: In **Antigravity App Sidecars** (where `ANTIGRAVITY_LS_ADDRESS` is provided by the host), when a timer or stream rule triggers `followup` / `steer` while idle, the daemon wakes the target conversation via `agentapi send-message` or opens a fresh conversation via `agentapi new-conversation`.
 
 ## Antigravity App vs `agy` CLI Capabilities
@@ -25,7 +25,7 @@ Built strictly on Antigravity's official customization primitives—**Sidecar**,
 | Timers, cron, managed CLI streams (`noop` / `stage` / `inject`) | Supported | Supported (while CLI session is open) |
 | Non-waking `inject` (`PreInvocation` Hook) | Supported | Supported |
 | Autonomous `turn_end` continuation (`Stop` Hook) | Supported | Supported |
-| Idle background `followup` / `steer` via `agentapi` | Supported | Supported while CLI session is alive (via in-memory Hook-synced LS credentials; degrades to `PreInvocation` queue if unavailable) |
+| Idle background `followup` / `steer` via `agentapi` | Supported | Degrades to `PreInvocation` queue in terminal-launched `agy` CLI (Hooks only pass through parent `ANTIGRAVITY_LS_ADDRESS` if present) |
 
 ## Installation
 

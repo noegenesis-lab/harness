@@ -197,7 +197,7 @@ export interface DelegationDriver {
 ### 当前交互边界与上下文现状
 
 - **提取范围（非子 Agent 全量上下文）**：内置 Driver 仅提取子 Agent **当轮 assistant 最终回复文本**（`pi` / `dsh` 取当轮最后一条 assistant 文本，`agy` / `codex` 拼接当轮非 commentary assistant 文本，`custom oneshot` 取命令 stdout），**不包含**子 Agent 内部工具调用明细与历史轮次轨迹；超过 `4096 chars` 截断为 `outputPreview` 并落盘全文。
-- **与 `send_message` 模式的核心差异**：子 Agent 暂无可主动调用的 `send_message` 工具，只能在每轮收敛（`turn_settled` / `failed` / `exited`）时被动通过最终回复触发父端规则（运行中 `progress` 事件会被内置 `delegation_notify` 忽略）。父端展示已收敛为轻量摘要与有界内联预览：`delegation_notify` 默认裁剪为单任务 `600` 字符、组聚合每成员 `400` 字符，并附带 `fullOutputPath` 与 `read_output` 分段读取提示；`delegate_manage(list)` 默认仅返回活跃态或当前会话的轻量摘要。是否补充子 Agent 运行中主动汇报原语见 [context-and-agy-efficiency.md](../todos/context-and-agy-efficiency.md)。
+- **与 `send_message` 模式的核心差异**：子 Agent 暂无可主动调用的 `send_message` 工具，只能在每轮收敛（`turn_settled` / `failed` / `exited`）时被动通过最终回复触发父端规则（运行中 `progress` 事件会被内置 `delegation_notify` 忽略）。父端展示已收敛为轻量摘要与有界内联预览：`delegation_notify` 默认裁剪为单任务 `600` 字符、组聚合每成员 `400` 字符，并附带 `fullOutputPath` 与 `read_output` 分段读取提示；`delegate_manage(list)` 默认仅返回活跃态或当前会话的轻量摘要。子 Agent 运行中主动汇报原语已并入中心 Daemon 方案统一评估，见 [central-daemon.md](../todos/central-daemon.md)。
 
 ---
 
