@@ -4,10 +4,10 @@
 
 ## Phase 1：核心契约补全（`packages/core`）
 
-- [ ] 扩展 `RuleTarget` 支持 `{ kind: 'delegation', delegationId }`，并在 `WakeupService` / `DelegationService` 之间打通内存 `DelegationSessionHandle.send()` 派发接口（严守注意力控制权反转，仅由规则评估触发）。
-- [ ] 在 `DelegationRecord` 补充 `rootRunId`、`parentDelegationId`、`callerHost`，支持从单次 `tools/call` 显式传入调用者身份（替代读取 Daemon 自身环境变量 `NOEMA_DELEGATION_DEPTH`）。
-- [ ] 在 `DelegationTurnRecord` 新增可选 `TurnMetrics`，并在 `PiRpcDriver`、`DshRpcDriver`、`AgyAcpDriver`、`CodexAppServerDriver` 结算时尽力提取写入。
-- [ ] 补充可选 `maxActiveAgents` 护栏及按 `rootRunId`/子树级联 `cancel`（含单测验证无孤儿进程与状态一致）。
+- [x] 扩展 `RuleTarget` 支持 `{ kind: 'delegation', delegationId }`，并在 `WakeupService` / `DelegationService` 之间打通内存 `DelegationSessionHandle.send()` 派发接口（严守注意力控制权反转，仅由规则评估触发）。
+- [x] 在 `DelegationRecord` 补充 `rootRunId`、`parentDelegationId`、`callerHost`，支持从单次 `tools/call` 显式传入调用者身份（替代读取 Daemon 自身环境变量 `NOEMA_DELEGATION_DEPTH`）。
+- [x] 在 `DelegationTurnRecord` 新增可选 `TurnMetrics`，并在 `PiRpcDriver`、`DshRpcDriver`、`AgyAcpDriver`、`CodexAppServerDriver` 结算时尽力提取写入。
+- [x] 补充可选 `maxActiveAgents` 护栏及按 `rootRunId`/子树级联 `cancel`（含单测验证无孤儿进程与状态一致）。
 
 ## Phase 2：中心 Daemon MVP（`packages/daemon`）
 

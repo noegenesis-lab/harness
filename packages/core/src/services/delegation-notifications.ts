@@ -5,6 +5,8 @@ import type {
   DelegationHarness,
   DelegationNotifyMode,
   DelegationRecord,
+  RuleTarget,
+  TurnMetrics,
 } from '../domain/types.js'
 import { KeyedQueue } from './keyed-queue.js'
 import type { DelegationRepository } from './ports.js'
@@ -30,16 +32,25 @@ function sanitizeFragment(raw: string): string {
   return cleaned.length > 0 ? cleaned.slice(0, 32) : 'task'
 }
 
-export function computeGroupRuleId(parentSessionId: string, groupId: string): string {
-  const scopeHash = createHash('sha256')
-    .update(`${parentSessionId}\0${groupId}`)
-    .digest('hex')
-    .slice(0, 8)
+export function computeGroupRuleId(
+  parentSessionId: string,
+  groupId: string,
+  parentDelegationId?: string,
+): string {
+  const owner =
+    parentDelegationId !== undefined ? `delegation:${parentDelegationId}` : parentSessionId
+  const scopeHash = createHash('sha256').update(`${owner}\0${groupId}`).digest('hex').slice(0, 8)
   return `delegate-group-${sanitizeFragment(groupId)}-${scopeHash}`
 }
 
-export function groupCoordinationKey(parentSessionId: string, groupId: string): string {
-  return `group:${parentSessionId}\0${groupId}`
+export function groupCoordinationKey(
+  parentSessionId: string,
+  groupId: string,
+  parentDelegationId?: string,
+): string {
+  const owner =
+    parentDelegationId !== undefined ? `delegation:${parentDelegationId}` : parentSessionId
+  return `group:${owner}\0${groupId}`
 }
 
 /**
@@ -57,18 +68,24 @@ export class DelegationNotificationManager {
   async bindRuleForSpawn(options: {
     readonly delegationId: string
     readonly parentSessionId: string
+    readonly parentDelegationId?: string
     readonly harness: DelegationHarness
     readonly notifyMode: DelegationNotifyMode
     readonly name?: string
     readonly groupId?: string
   }): Promise<{ readonly notifyRuleId?: string; readonly createdDedicatedRule: boolean }> {
+    const target: RuleTarget =
+      options.parentDelegationId !== undefined
+        ? { kind: 'delegation', delegationId: options.parentDelegationId }
+        : { kind: 'session', sessionId: options.parentSessionId }
+
     if (options.notifyMode === 'on_turn') {
       const ruleId = `delegate-notify-${options.delegationId}`
       await this.wakeupHost.putRule({
         id: ruleId,
         name: `Delegate notify (${options.name ?? options.delegationId})`,
         description: `Auto-bound notification rule for delegation ${options.delegationId} (${options.harness}).`,
-        target: { kind: 'session', sessionId: options.parentSessionId },
+        target,
         trigger: {
           ref: { kind: 'builtin', builtin: 'delegation_notify' },
           params: { mode: 'on_turn', delegationId: options.delegationId },
@@ -79,20 +96,27 @@ export class DelegationNotificationManager {
     }
 
     if (options.notifyMode === 'on_group_settled' && options.groupId !== undefined) {
-      const ruleId = computeGroupRuleId(options.parentSessionId, options.groupId)
+      const ruleId = computeGroupRuleId(
+        options.parentSessionId,
+        options.groupId,
+        options.parentDelegationId,
+      )
       const existingRule = this.wakeupHost.getRule(ruleId)
       if (existingRule === undefined || existingRule.status === 'completed') {
         await this.wakeupHost.putRule({
           id: ruleId,
           name: `Delegate group notify (${options.groupId})`,
           description: `Auto-bound fan-out settlement rule for delegation group "${options.groupId}".`,
-          target: { kind: 'session', sessionId: options.parentSessionId },
+          target,
           trigger: {
             ref: { kind: 'builtin', builtin: 'delegation_notify' },
             params: {
               mode: 'on_group_settled',
               groupId: options.groupId,
               parentSessionId: options.parentSessionId,
+              ...(options.parentDelegationId === undefined
+                ? {}
+                : { parentDelegationId: options.parentDelegationId }),
             },
           },
           drivers: [{ kind: 'event', source: 'delegation:*' }],
@@ -114,7 +138,12 @@ export class DelegationNotificationManager {
     if (record.notifyMode === 'on_group_settled' && record.groupId !== undefined) {
       const allGroupDone = this.repository
         .listDelegations()
-        .filter((r) => r.parentSessionId === record.parentSessionId && r.groupId === record.groupId)
+        .filter(
+          (r) =>
+            r.parentSessionId === record.parentSessionId &&
+            r.groupId === record.groupId &&
+            r.parentDelegationId === record.parentDelegationId,
+        )
         .every((r) => r.status === 'closed' || r.status === 'cancelled')
       if (allGroupDone) {
         await this.wakeupHost.completeRule(record.notifyRuleId).catch(() => {})
@@ -136,6 +165,7 @@ export class DelegationNotificationManager {
       readonly outputPreview?: string | undefined
       readonly outputFilePath?: string | undefined
       readonly error?: string | undefined
+      readonly metrics?: TurnMetrics | undefined
     },
   ): BuiltDelegationEvent {
     const groupSummary =
@@ -145,6 +175,7 @@ export class DelegationNotificationManager {
             this.repository.listDelegations(),
             record.parentSessionId,
             record.groupId,
+            record.parentDelegationId,
           )
 
     const payload: DelegationEventPayload = {
@@ -152,6 +183,11 @@ export class DelegationNotificationManager {
       parentSessionId: record.parentSessionId,
       harness: record.harness,
       status: record.status,
+      ...(record.rootRunId === undefined ? {} : { rootRunId: record.rootRunId }),
+      ...(record.parentDelegationId === undefined
+        ? {}
+        : { parentDelegationId: record.parentDelegationId }),
+      ...(record.callerHost === undefined ? {} : { callerHost: record.callerHost }),
       ...(record.groupId === undefined ? {} : { groupId: record.groupId }),
       ...(record.name === undefined ? {} : { name: record.name }),
       ...(details.turnIndex === undefined ? {} : { turnIndex: details.turnIndex }),
@@ -160,6 +196,7 @@ export class DelegationNotificationManager {
       ...(details.outputPreview === undefined ? {} : { outputPreview: details.outputPreview }),
       ...(details.outputFilePath === undefined ? {} : { outputFilePath: details.outputFilePath }),
       ...(details.error === undefined ? {} : { error: details.error }),
+      ...(details.metrics === undefined ? {} : { metrics: details.metrics }),
       ...(groupSummary === undefined ? {} : { groupSummary }),
     }
 
@@ -171,18 +208,18 @@ export class DelegationNotificationManager {
   }
 
   deliver(
-    record: Pick<DelegationRecord, 'id' | 'parentSessionId' | 'groupId'>,
+    record: Pick<DelegationRecord, 'id' | 'parentSessionId' | 'groupId' | 'parentDelegationId'>,
     event: BuiltDelegationEvent,
     isDisposed: () => boolean,
   ): Promise<void> {
     // Isolate progress updates so slow observers never delay settlement events;
-    // serialize grouped settlements on `(parentSessionId, groupId)` so staged partials
+    // serialize grouped settlements on `(owner, groupId)` so staged partials
     // always arrive before the final zero-active-member wakeup.
     const queueKey =
       event.type === 'progress'
         ? `progress:${record.id}`
         : record.groupId !== undefined
-          ? groupCoordinationKey(record.parentSessionId, record.groupId)
+          ? groupCoordinationKey(record.parentSessionId, record.groupId, record.parentDelegationId)
           : `delegation:${record.id}`
     return this.deliveryQueue.enqueue(queueKey, async () => {
       if (isDisposed()) return

@@ -165,7 +165,13 @@ export function parseRuleTarget(value: unknown): RuleTarget {
       ...(agentPreset === undefined ? {} : { agentPreset }),
     }
   }
-  throw new Error("target.kind must be 'session' or 'new'")
+  if (obj.kind === 'delegation') {
+    return {
+      kind: 'delegation',
+      delegationId: asNonEmptyString(obj.delegationId, 'target.delegationId'),
+    }
+  }
+  throw new Error("target.kind must be 'session', 'new', or 'delegation'")
 }
 
 export function parseRuleDriver(value: unknown, label = 'driver'): RuleDriver {

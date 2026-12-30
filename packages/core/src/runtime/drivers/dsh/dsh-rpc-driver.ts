@@ -7,6 +7,7 @@ import type {
 import { StdioChildSession } from '../../stdio/child-session.js'
 import { JsonlTransport } from '../../stdio/jsonl-transport.js'
 import { PendingRequests, settleAckResponse } from '../../stdio/pending-requests.js'
+import { buildTurnMetrics } from '../turn-metrics.js'
 import { ensureOverlayPatchFile, resolveDefaultDshRpcPluginUrl } from './overlay.js'
 
 const DEFAULT_RPC_ACK_TIMEOUT_MS = 20_000
@@ -61,6 +62,7 @@ export class DshRpcDriver implements DelegationDriver {
     let remoteSessionId: string | undefined = request.resumeSessionId
     let running = false
     let settleEpoch = 0
+    let turnStartedAt: number | undefined
     const pending = new PendingRequests<string, Record<string, unknown> | undefined>()
 
     let resolveReady: ((sid: string | undefined) => void) | undefined
@@ -138,12 +140,30 @@ export class DshRpcDriver implements DelegationDriver {
         const aborted = record.aborted === true
         const error = typeof record.error === 'string' ? record.error : undefined
         const ok = typeof record.ok === 'boolean' ? record.ok : !aborted && error === undefined
+        const rawMetrics =
+          typeof record.metrics === 'object' && record.metrics !== null
+            ? (record.metrics as Record<string, unknown>)
+            : undefined
+        const metrics = buildTurnMetrics({
+          durationMs:
+            typeof rawMetrics?.durationMs === 'number'
+              ? rawMetrics.durationMs
+              : turnStartedAt === undefined
+                ? undefined
+                : Date.now() - turnStartedAt,
+          usage: rawMetrics ?? record.usage,
+          toolCallCount:
+            typeof rawMetrics?.toolCallCount === 'number' ? rawMetrics.toolCallCount : undefined,
+          model: rawMetrics?.model ?? record.model ?? request.model,
+        })
+        turnStartedAt = undefined
         request.onTurnSettled({
           ok,
           text,
           aborted,
           ...(error === undefined ? {} : { error }),
           ...(remoteSessionId === undefined ? {} : { remoteSessionId }),
+          ...(metrics === undefined ? {} : { metrics }),
         })
       }
     })
@@ -189,6 +209,7 @@ export class DshRpcDriver implements DelegationDriver {
         if (session.closed) throw new Error('DSH RPC session is closed')
         const rpcType = mode === 'steer' ? 'steer' : running ? 'followup' : 'prompt'
         const epochBefore = settleEpoch
+        if (turnStartedAt === undefined) turnStartedAt = Date.now()
         await sendRpc(rpcType, { message })
         if (settleEpoch === epochBefore) {
           running = true

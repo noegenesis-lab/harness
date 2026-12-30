@@ -94,6 +94,7 @@ export type RuleTarget =
       readonly cwd?: string
       readonly agentPreset?: string
     }
+  | { readonly kind: 'delegation'; readonly delegationId: string }
 
 export type RuleDriver =
   | { readonly kind: 'interval'; readonly intervalMs: number }
@@ -215,6 +216,16 @@ export type DelegationSendMode = 'prompt' | 'steer' | 'followup'
 
 export type CustomCliProtocol = 'jsonl' | 'oneshot'
 
+export interface TurnMetrics {
+  readonly durationMs?: number
+  readonly inputTokens?: number
+  readonly outputTokens?: number
+  readonly cacheTokens?: number
+  readonly costUsd?: number
+  readonly toolCallCount?: number
+  readonly model?: string
+}
+
 export interface DelegationTurnRecord {
   readonly turnIndex: number
   readonly sentAt: string
@@ -225,6 +236,7 @@ export interface DelegationTurnRecord {
   readonly outputPreview?: string
   readonly outputFilePath?: string
   readonly error?: string
+  readonly metrics?: TurnMetrics
 }
 
 export interface DelegationGroupSummary {
@@ -240,6 +252,9 @@ export interface DelegationGroupSummary {
 export interface DelegationEventPayload {
   readonly delegationId: string
   readonly parentSessionId?: string
+  readonly rootRunId?: string
+  readonly parentDelegationId?: string
+  readonly callerHost?: string
   readonly groupId?: string
   readonly harness: DelegationHarness
   readonly name?: string
@@ -250,6 +265,7 @@ export interface DelegationEventPayload {
   readonly outputPreview?: string
   readonly outputFilePath?: string
   readonly error?: string
+  readonly metrics?: TurnMetrics
   readonly groupSummary?: DelegationGroupSummary
 }
 
@@ -257,6 +273,9 @@ export interface DelegationRecord {
   readonly id: string
   readonly groupId?: string
   readonly parentSessionId: string
+  readonly rootRunId?: string
+  readonly parentDelegationId?: string
+  readonly callerHost?: string
   readonly harness: DelegationHarness
   readonly name?: string
   readonly cwd: string
@@ -279,8 +298,12 @@ export interface DelegationSummary {
   readonly id: string
   readonly name?: string
   readonly groupId?: string
+  readonly rootRunId?: string
+  readonly parentDelegationId?: string
+  readonly callerHost?: string
   readonly harness: DelegationHarness
   readonly status: DelegationStatus
+  readonly depth?: number
   readonly turnCount: number
   readonly lastTurnOk?: boolean
   readonly updatedAt: string

@@ -127,10 +127,19 @@ function resolveModelSelection(base: DshModelSelection, override?: string): DshM
 function summarizeEvents(
   events: readonly DshSessionEvent[],
   firstSeq: number,
-): { readonly text: string; readonly reason?: Record<string, unknown> } {
+): {
+  readonly text: string
+  readonly reason?: Record<string, unknown>
+  readonly usage?: Record<string, unknown>
+  readonly toolCallCount?: number
+  readonly model?: string
+} {
   let started = false
   let text = ''
   let reason: Record<string, unknown> | undefined
+  let usage: Record<string, unknown> | undefined
+  let model: string | undefined
+  let toolCallCount = 0
 
   for (const event of events) {
     if (event.seq < firstSeq) continue
@@ -139,24 +148,50 @@ function summarizeEvents(
       continue
     }
     if (!started) continue
+    if (event.type === 'tool/call' || event.type === 'tool/start' || event.type === 'tool_call') {
+      toolCallCount += 1
+    }
     if (event.type === 'assistant/message') {
       const message = event.data?.message as
-        | { content?: Array<{ type?: string; text?: string }> }
+        | {
+            content?: Array<{ type?: string; text?: string }>
+            usage?: Record<string, unknown>
+            model?: string
+          }
         | undefined
       const joined = (message?.content ?? [])
         .filter((b) => b.type === 'text' && typeof b.text === 'string')
         .map((b) => b.text ?? '')
         .join('')
       if (joined.length > 0) text = joined
+      if (typeof message?.model === 'string' && message.model.trim().length > 0) {
+        model = message.model
+      }
+      if (typeof message?.usage === 'object' && message.usage !== null) {
+        usage = message.usage
+      }
     }
     if (event.type === 'turn/end') {
       const r = event.data?.reason
       if (typeof r === 'object' && r !== null) {
         reason = r as Record<string, unknown>
       }
+      const endUsage = event.data?.usage
+      if (typeof endUsage === 'object' && endUsage !== null) {
+        usage = endUsage as Record<string, unknown>
+      }
+      if (typeof event.data?.model === 'string' && event.data.model.trim().length > 0) {
+        model = event.data.model
+      }
     }
   }
-  return { text, ...(reason === undefined ? {} : { reason }) }
+  return {
+    text,
+    ...(reason === undefined ? {} : { reason }),
+    ...(usage === undefined ? {} : { usage }),
+    ...(toolCallCount > 0 ? { toolCallCount } : {}),
+    ...(model === undefined ? {} : { model }),
+  }
 }
 
 function formatTurnOutcome(outcome: {
@@ -244,18 +279,28 @@ export async function runDshRpcServer(ctx: DshRpcHostContext, io: DshRpcIo): Pro
     isRunning = true
     activeMonitor = (async () => {
       try {
+        const startedAt = Date.now()
         await agent.whenIdle()
         await sessions.flush(agent.session).catch(() => {})
         const summarized = summarizeEvents(agent.session.events, firstSeq)
         const formatted = formatTurnOutcome(summarized)
         isRunning = false
         if (!closed) {
+          const metrics: Record<string, unknown> = {
+            durationMs: Math.max(0, Date.now() - startedAt),
+            ...(summarized.toolCallCount === undefined
+              ? {}
+              : { toolCallCount: summarized.toolCallCount }),
+            ...(summarized.model === undefined ? {} : { model: summarized.model }),
+            ...(summarized.usage ?? {}),
+          }
           writeRecord({
             type: 'turn_settled',
             sessionId: agent.session.id,
             ok: formatted.ok,
             aborted: formatted.aborted,
             text: summarized.text,
+            metrics,
             ...(formatted.error === undefined ? {} : { error: formatted.error }),
           })
         }

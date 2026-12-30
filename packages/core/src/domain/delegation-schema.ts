@@ -2,6 +2,7 @@ import {
   asAnyStringArray,
   asEnumValue,
   asNonEmptyString,
+  asOptionalNonNegativeNumber,
   asOptionalPositiveNumber,
   asOptionalString,
   asRecord,
@@ -13,6 +14,7 @@ import {
   type DelegationRecord,
   type DelegationStatus,
   type DelegationTurnRecord,
+  type TurnMetrics,
 } from './types.js'
 
 const DELEGATION_STATUSES: readonly DelegationStatus[] = [
@@ -29,6 +31,26 @@ const DELEGATION_NOTIFY_MODES: readonly DelegationNotifyMode[] = [
   'manual',
 ]
 const CUSTOM_CLI_PROTOCOLS: readonly CustomCliProtocol[] = ['jsonl', 'oneshot']
+
+function parseTurnMetrics(value: unknown, label: string): TurnMetrics {
+  const obj = asRecord(value, label)
+  const durationMs = asOptionalNonNegativeNumber(obj.durationMs, `${label}.durationMs`)
+  const inputTokens = asOptionalNonNegativeNumber(obj.inputTokens, `${label}.inputTokens`)
+  const outputTokens = asOptionalNonNegativeNumber(obj.outputTokens, `${label}.outputTokens`)
+  const cacheTokens = asOptionalNonNegativeNumber(obj.cacheTokens, `${label}.cacheTokens`)
+  const costUsd = asOptionalNonNegativeNumber(obj.costUsd, `${label}.costUsd`)
+  const toolCallCount = asOptionalNonNegativeNumber(obj.toolCallCount, `${label}.toolCallCount`)
+  const model = asOptionalString(obj.model, `${label}.model`)
+  return {
+    ...(durationMs === undefined ? {} : { durationMs }),
+    ...(inputTokens === undefined ? {} : { inputTokens }),
+    ...(outputTokens === undefined ? {} : { outputTokens }),
+    ...(cacheTokens === undefined ? {} : { cacheTokens }),
+    ...(costUsd === undefined ? {} : { costUsd }),
+    ...(toolCallCount === undefined ? {} : { toolCallCount }),
+    ...(model === undefined || model.trim().length === 0 ? {} : { model }),
+  }
+}
 
 function parseDelegationTurnRecord(value: unknown, label: string): DelegationTurnRecord {
   const obj = asRecord(value, label)
@@ -51,6 +73,8 @@ function parseDelegationTurnRecord(value: unknown, label: string): DelegationTur
   const outputPreview = asOptionalString(obj.outputPreview, `${label}.outputPreview`)
   const outputFilePath = asOptionalString(obj.outputFilePath, `${label}.outputFilePath`)
   const error = asOptionalString(obj.error, `${label}.error`)
+  const metrics =
+    obj.metrics === undefined ? undefined : parseTurnMetrics(obj.metrics, `${label}.metrics`)
 
   return {
     turnIndex,
@@ -62,6 +86,7 @@ function parseDelegationTurnRecord(value: unknown, label: string): DelegationTur
     ...(outputPreview === undefined ? {} : { outputPreview }),
     ...(outputFilePath === undefined ? {} : { outputFilePath }),
     ...(error === undefined ? {} : { error }),
+    ...(metrics === undefined ? {} : { metrics }),
   }
 }
 
@@ -70,6 +95,12 @@ export function parseDelegationRecord(value: unknown): DelegationRecord {
   const id = asNonEmptyString(obj.id, 'DelegationRecord.id')
   const groupId = asOptionalString(obj.groupId, 'DelegationRecord.groupId')
   const parentSessionId = asNonEmptyString(obj.parentSessionId, 'DelegationRecord.parentSessionId')
+  const rootRunId = asOptionalString(obj.rootRunId, 'DelegationRecord.rootRunId')
+  const parentDelegationId = asOptionalString(
+    obj.parentDelegationId,
+    'DelegationRecord.parentDelegationId',
+  )
+  const callerHost = asOptionalString(obj.callerHost, 'DelegationRecord.callerHost')
   const harness = asEnumValue(obj.harness, DELEGATION_HARNESSES, 'DelegationRecord.harness')
   const name = asOptionalString(obj.name, 'DelegationRecord.name')
   const cwd = asNonEmptyString(obj.cwd, 'DelegationRecord.cwd')
@@ -123,6 +154,11 @@ export function parseDelegationRecord(value: unknown): DelegationRecord {
     createdAt,
     updatedAt,
     ...(groupId === undefined ? {} : { groupId }),
+    ...(rootRunId === undefined || rootRunId.trim().length === 0 ? {} : { rootRunId }),
+    ...(parentDelegationId === undefined || parentDelegationId.trim().length === 0
+      ? {}
+      : { parentDelegationId }),
+    ...(callerHost === undefined || callerHost.trim().length === 0 ? {} : { callerHost }),
     ...(name === undefined ? {} : { name }),
     ...(model === undefined ? {} : { model }),
     ...(extraArgs === undefined ? {} : { extraArgs }),

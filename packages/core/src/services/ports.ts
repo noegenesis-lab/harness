@@ -108,6 +108,25 @@ export interface SessionDispatcher {
   ): Promise<{ readonly sessionId: string }>
 }
 
+/**
+ * Optional in-memory bridge allowing `WakeupService` to route `{ kind: 'delegation' }`
+ * rule decisions directly to a managed child delegation (`DelegationService.send()`).
+ */
+export interface DelegationTargetDispatcher {
+  injectDelegation?(
+    delegationId: string,
+    text: string,
+    meta: DispatchMetadata,
+  ): Promise<{ readonly delivered: boolean; readonly sessionId?: string }>
+
+  wakeupDelegation(
+    delegationId: string,
+    mode: 'followup' | 'steer',
+    text: string,
+    meta: DispatchMetadata,
+  ): Promise<{ readonly sessionId: string }>
+}
+
 export interface FileSystemPort {
   writeFile(filePath: string, content: string): Promise<void>
   readFile(filePath: string): Promise<string>

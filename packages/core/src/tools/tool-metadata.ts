@@ -38,6 +38,8 @@ export interface ToolJsonSchemaNode {
 
 export interface ToolExecutionContext {
   readonly sessionId?: string
+  readonly callerDelegationId?: string
+  readonly callerHost?: string
   readonly signal?: AbortSignal
 }
 
@@ -463,6 +465,16 @@ export const delegationToolMetadata: readonly ToolMetadata[] = [
           type: 'string',
           description:
             'Optional group identifier for action="list", batch "close"/"cancel", "prune", or "wait".',
+        },
+        rootRunId: {
+          type: 'string',
+          description:
+            'Optional root run identifier for filtering action="list" or cascading action="cancel".',
+        },
+        cascade: {
+          type: 'boolean',
+          description:
+            'When true on action="cancel", recursively cancel all descendant delegations in the subtree (default: false).',
         },
         status: {
           type: 'string',

@@ -7,6 +7,7 @@ import type {
 import { StdioChildSession } from '../stdio/child-session.js'
 import { JsonlTransport } from '../stdio/jsonl-transport.js'
 import { PendingRequests, settleAckResponse } from '../stdio/pending-requests.js'
+import { buildTurnMetrics } from './turn-metrics.js'
 
 const DEFAULT_RPC_ACK_TIMEOUT_MS = 15_000
 const DEFAULT_CLOSE_GRACE_MS = 1_000
@@ -81,7 +82,46 @@ export class PiRpcDriver implements DelegationDriver {
     let lastAssistantText = ''
     let lastAssistantError: string | undefined
     let lastRetryError: string | undefined
+    let turnStartedAt: number | undefined
+    let turnToolCalls = 0
+    let turnInputTokens = 0
+    let turnOutputTokens = 0
+    let turnCacheTokens = 0
+    let turnCostUsd = 0
+    let sawInputTokens = false
+    let sawOutputTokens = false
+    let sawCacheTokens = false
+    let sawCostUsd = false
+    let lastModel: string | undefined
     const pending = new PendingRequests<string, Record<string, unknown> | undefined>()
+
+    const resetTurnTelemetry = () => {
+      turnStartedAt = undefined
+      turnToolCalls = 0
+      turnInputTokens = 0
+      turnOutputTokens = 0
+      turnCacheTokens = 0
+      turnCostUsd = 0
+      sawInputTokens = false
+      sawOutputTokens = false
+      sawCacheTokens = false
+      sawCostUsd = false
+      lastModel = undefined
+    }
+
+    const collectTurnMetrics = () => {
+      const usage: Record<string, unknown> = {}
+      if (sawInputTokens) usage.inputTokens = turnInputTokens
+      if (sawOutputTokens) usage.outputTokens = turnOutputTokens
+      if (sawCacheTokens) usage.cacheTokens = turnCacheTokens
+      if (sawCostUsd) usage.costUsd = turnCostUsd
+      return buildTurnMetrics({
+        durationMs: turnStartedAt === undefined ? undefined : Date.now() - turnStartedAt,
+        usage: Object.keys(usage).length > 0 ? usage : undefined,
+        toolCallCount: turnToolCalls,
+        model: lastModel ?? request.model,
+      })
+    }
 
     let transport!: JsonlTransport
     const session = new StdioChildSession({
@@ -110,6 +150,7 @@ export class PiRpcDriver implements DelegationDriver {
       switch (record.type) {
         case 'agent_start':
           running = true
+          if (turnStartedAt === undefined) turnStartedAt = Date.now()
           break
         case 'message_end': {
           const msg = record.message as Record<string, unknown> | undefined
@@ -117,10 +158,31 @@ export class PiRpcDriver implements DelegationDriver {
             const extracted = extractAssistantText(msg)
             if (extracted.text.length > 0) lastAssistantText = extracted.text
             if (extracted.error !== undefined) lastAssistantError = extracted.error
+            if (typeof msg.model === 'string' && msg.model.trim().length > 0) {
+              lastModel = msg.model
+            }
+            const parsedUsage = buildTurnMetrics({ usage: msg.usage })
+            if (parsedUsage?.inputTokens !== undefined) {
+              turnInputTokens += parsedUsage.inputTokens
+              sawInputTokens = true
+            }
+            if (parsedUsage?.outputTokens !== undefined) {
+              turnOutputTokens += parsedUsage.outputTokens
+              sawOutputTokens = true
+            }
+            if (parsedUsage?.cacheTokens !== undefined) {
+              turnCacheTokens += parsedUsage.cacheTokens
+              sawCacheTokens = true
+            }
+            if (parsedUsage?.costUsd !== undefined) {
+              turnCostUsd += parsedUsage.costUsd
+              sawCostUsd = true
+            }
           }
           break
         }
         case 'tool_execution_start': {
+          turnToolCalls += 1
           const toolName = typeof record.toolName === 'string' ? record.toolName : 'tool'
           request.onProgress?.(`Running tool: ${toolName}`)
           break
@@ -137,15 +199,18 @@ export class PiRpcDriver implements DelegationDriver {
           const aborted = record.aborted === true
           const error = lastAssistantError ?? lastRetryError
           const text = lastAssistantText
+          const metrics = collectTurnMetrics()
           lastAssistantText = ''
           lastAssistantError = undefined
           lastRetryError = undefined
+          resetTurnTelemetry()
           request.onTurnSettled({
             ok: !aborted && error === undefined,
             text,
             aborted,
             ...(error === undefined ? {} : { error }),
             ...(remoteSessionId === undefined ? {} : { remoteSessionId }),
+            ...(metrics === undefined ? {} : { metrics }),
           })
           break
         }
@@ -195,15 +260,19 @@ export class PiRpcDriver implements DelegationDriver {
         }
 
         const epochBefore = settleEpoch
+        if (turnStartedAt === undefined) turnStartedAt = Date.now()
         const data = await sendRpc('prompt', { message })
         if (data?.disposition === 'handled') {
           if (settleEpoch === epochBefore) {
             settleEpoch += 1
             running = false
+            const metrics = collectTurnMetrics()
+            resetTurnTelemetry()
             request.onTurnSettled({
               ok: true,
               text: lastAssistantText,
               ...(remoteSessionId === undefined ? {} : { remoteSessionId }),
+              ...(metrics === undefined ? {} : { metrics }),
             })
             lastAssistantText = ''
           }

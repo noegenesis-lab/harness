@@ -1,6 +1,6 @@
 # 统一中心 Daemon、多级递归委派与 Agent 大盘规范
 
-> **当前实现状态**：尚未实现（目前 `packages/` 下仅包含 `core`、`dsh`、`pi`、`agy`、`codex`；本规范定义已采纳的目标契约，设计取舍见 [003-central-daemon-and-dashboard.md](../proposals/003-central-daemon-and-dashboard.md)，当前进度见 [todos/central-daemon.md](../todos/central-daemon.md)）。
+> **当前实现状态**：核心契约（`{ kind: 'delegation' }` 内存派发、`rootRunId`/`parentDelegationId`/`callerHost` 血缘与显式 `callerDelegationId`、`TurnMetrics` 全 Driver 提取、`maxActiveAgents` 与级联 `cancelSubtree`）已在 `packages/core` 落地；中心 `packages/daemon`（SQLite/`trace_events`/HTTP+SSE）、薄宿主迁移与大盘 UI 尚未实现（进度见 [todos/central-daemon.md](../todos/central-daemon.md)，设计取舍见 [003-central-daemon-and-dashboard.md](../proposals/003-central-daemon-and-dashboard.md)）。
 
 ## 目标
 

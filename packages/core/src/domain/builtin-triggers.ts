@@ -89,6 +89,10 @@ function evaluateDelegationNotify(input: WakeupScriptInput): WakeupScriptDecisio
     typeof input.params.parentSessionId === 'string' ? input.params.parentSessionId : undefined
   const expectedDelegationId =
     typeof input.params.delegationId === 'string' ? input.params.delegationId : undefined
+  const expectedParentDelegationId =
+    typeof input.params.parentDelegationId === 'string'
+      ? input.params.parentDelegationId
+      : undefined
 
   const events = input.incomingEvents ?? []
   const relevant: Array<{ event: ContextEvent; payload: DelegationEventPayload }> = []
@@ -109,6 +113,19 @@ function evaluateDelegationNotify(input: WakeupScriptInput): WakeupScriptDecisio
         expectedParentSessionId !== undefined &&
         event.payload.parentSessionId !== undefined &&
         event.payload.parentSessionId !== expectedParentSessionId
+      ) {
+        continue
+      }
+      if (
+        expectedParentDelegationId !== undefined &&
+        event.payload.parentDelegationId !== expectedParentDelegationId
+      ) {
+        continue
+      }
+      if (
+        expectedParentDelegationId === undefined &&
+        expectedParentSessionId !== undefined &&
+        event.payload.parentDelegationId !== undefined
       ) {
         continue
       }

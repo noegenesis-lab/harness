@@ -586,6 +586,11 @@ export class AgySessionDispatcher implements SessionDispatcher {
       const created = await this.agentApi.newConversation(text)
       return { sessionId: created.conversationId }
     }
+    if (target.kind !== 'session') {
+      throw new Error(
+        `Target kind "${target.kind}" requires a registered DelegationTargetDispatcher`,
+      )
+    }
 
     // Merge any undrained non-waking `inject` items queued while idle so they are delivered together.
     const pending = this.drainPendingInjections(target.sessionId)

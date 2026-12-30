@@ -3,6 +3,7 @@ import type {
   DelegationRecord,
   DelegationStatus,
   DelegationTurnRecord,
+  TurnMetrics,
 } from './types.js'
 
 export interface TruncatedText {
@@ -33,6 +34,7 @@ export interface TurnSettlementOutcome {
   readonly outputPreview: string
   readonly outputFilePath?: string
   readonly error?: string
+  readonly metrics?: TurnMetrics
 }
 
 /**
@@ -79,6 +81,7 @@ export function applyTurnSettlement(
             ? {}
             : { outputFilePath: outcome.outputFilePath }),
           ...(outcome.error === undefined ? {} : { error: outcome.error }),
+          ...(outcome.metrics === undefined ? {} : { metrics: outcome.metrics }),
         },
       ],
       nextStatus: 'idle',
@@ -97,6 +100,7 @@ export function applyTurnSettlement(
         ...(outcome.aborted === undefined ? {} : { aborted: outcome.aborted }),
         ...(outcome.outputFilePath === undefined ? {} : { outputFilePath: outcome.outputFilePath }),
         ...(outcome.error === undefined ? {} : { error: outcome.error }),
+        ...(outcome.metrics === undefined ? {} : { metrics: outcome.metrics }),
       }
     }
     const hasRemainingOpenTurn = next.some((turn) => turn.settledAt === undefined)
@@ -127,6 +131,7 @@ export function applyTurnSettlement(
       ...(outcome.aborted === undefined ? {} : { aborted: outcome.aborted }),
       ...(outcome.outputFilePath === undefined ? {} : { outputFilePath: outcome.outputFilePath }),
       ...(outcome.error === undefined ? {} : { error: outcome.error }),
+      ...(outcome.metrics === undefined ? {} : { metrics: outcome.metrics }),
     }
   }
   return { turns: next, nextStatus: 'idle' }
@@ -159,6 +164,7 @@ export function computeGroupSummary(
   records: readonly DelegationRecord[],
   parentSessionId: string,
   groupId: string,
+  parentDelegationId?: string,
 ): DelegationGroupSummary {
   let total = 0
   let starting = 0
@@ -169,6 +175,7 @@ export function computeGroupSummary(
   let failed = 0
   for (const r of records) {
     if (r.parentSessionId !== parentSessionId || r.groupId !== groupId) continue
+    if (r.parentDelegationId !== parentDelegationId) continue
     total += 1
     switch (r.status) {
       case 'starting':

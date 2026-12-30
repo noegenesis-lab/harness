@@ -7,6 +7,7 @@ import type {
 import { StdioChildSession } from '../stdio/child-session.js'
 import { JsonlTransport } from '../stdio/jsonl-transport.js'
 import { PendingRequests } from '../stdio/pending-requests.js'
+import { buildTurnMetrics } from './turn-metrics.js'
 
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 20_000
 const DEFAULT_CLOSE_GRACE_MS = 1_000
@@ -27,7 +28,10 @@ export interface AgyAcpDriverOptions {
 
 interface ActivePromptState {
   readonly id: number
+  readonly startedAt: number
   readonly textParts: string[]
+  readonly seenToolCallIds: Set<string>
+  toolCallCount: number
 }
 
 function extractTextFromAcpContent(content: unknown): string {
@@ -142,7 +146,13 @@ export class AgyAcpDriver implements DelegationDriver {
       }
       rpcId += 1
       const id = rpcId
-      activePrompt = { id, textParts: [] }
+      activePrompt = {
+        id,
+        startedAt: Date.now(),
+        textParts: [],
+        seenToolCallIds: new Set(),
+        toolCallCount: 0,
+      }
       transport.send({
         jsonrpc: '2.0',
         id,
@@ -191,6 +201,20 @@ export class AgyAcpDriver implements DelegationDriver {
               activePrompt.textParts.push(text)
             }
           } else if (kind === 'tool_call' || kind === 'tool_call_update') {
+            if (activePrompt !== undefined) {
+              const callId =
+                typeof update?.toolCallId === 'string' && update.toolCallId.length > 0
+                  ? update.toolCallId
+                  : undefined
+              if (callId !== undefined) {
+                if (!activePrompt.seenToolCallIds.has(callId)) {
+                  activePrompt.seenToolCallIds.add(callId)
+                  activePrompt.toolCallCount += 1
+                }
+              } else if (kind === 'tool_call') {
+                activePrompt.toolCallCount += 1
+              }
+            }
             const title =
               typeof update?.title === 'string'
                 ? update.title
@@ -221,6 +245,14 @@ export class AgyAcpDriver implements DelegationDriver {
               error: errMsg,
               hasQueuedTurns,
               ...(remoteSessionId === undefined ? {} : { remoteSessionId }),
+              ...(() => {
+                const metrics = buildTurnMetrics({
+                  durationMs: Date.now() - finished.startedAt,
+                  toolCallCount: finished.toolCallCount,
+                  model: request.model,
+                })
+                return metrics === undefined ? {} : { metrics }
+              })(),
             })
           } else {
             const result = (msg.result ?? {}) as Record<string, unknown>
@@ -232,6 +264,14 @@ export class AgyAcpDriver implements DelegationDriver {
               text.length > 0
                 ? text
                 : extractTextFromAcpContent(result.content ?? result.response ?? '')
+            const metrics = buildTurnMetrics({
+              durationMs: Date.now() - finished.startedAt,
+              usage:
+                result.usage ??
+                (typeof result.costUsd === 'number' ? { costUsd: result.costUsd } : undefined),
+              toolCallCount: finished.toolCallCount,
+              model: result.model ?? request.model,
+            })
             request.onTurnSettled({
               ok,
               text: fallbackText,
@@ -239,6 +279,7 @@ export class AgyAcpDriver implements DelegationDriver {
               hasQueuedTurns,
               ...(!ok && !aborted ? { error: `ACP stopReason="${stopReason}"` } : {}),
               ...(remoteSessionId === undefined ? {} : { remoteSessionId }),
+              ...(metrics === undefined ? {} : { metrics }),
             })
           }
 

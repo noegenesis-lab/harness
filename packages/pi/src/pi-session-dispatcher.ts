@@ -40,9 +40,9 @@ export class PiSessionDispatcher implements SessionDispatcher {
     text: string,
     _meta: DispatchMetadata,
   ): Promise<{ readonly sessionId: string }> {
-    if (target.kind === 'new') {
+    if (target.kind !== 'session') {
       throw new Error(
-        'Target kind "new" is not supported in Pi single-session extensions; target the active session instead',
+        `Target kind "${target.kind}" is not supported by the Pi session dispatcher; target the active session instead`,
       )
     }
     const activeSessionId = this.getSessionId()

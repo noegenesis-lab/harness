@@ -66,6 +66,12 @@ function toDelegationSummary(record: DelegationRecord): DelegationSummary {
     updatedAt: record.updatedAt,
     ...(record.name === undefined ? {} : { name: record.name }),
     ...(record.groupId === undefined ? {} : { groupId: record.groupId }),
+    ...(record.rootRunId === undefined ? {} : { rootRunId: record.rootRunId }),
+    ...(record.parentDelegationId === undefined
+      ? {}
+      : { parentDelegationId: record.parentDelegationId }),
+    ...(record.callerHost === undefined ? {} : { callerHost: record.callerHost }),
+    ...(record.depth > 1 ? { depth: record.depth } : {}),
     ...(lastTurn?.ok === undefined ? {} : { lastTurnOk: lastTurn.ok }),
     ...(record.lastError === undefined ? {} : { lastError: record.lastError }),
   }
@@ -100,8 +106,8 @@ export function createDelegationToolSpecs(
         throw new Error('prompt must be a non-empty string')
       }
       const parentSessionId =
-        asOptionalString(args.parentSessionId, 'parentSessionId') ?? context.sessionId
-      if (parentSessionId === undefined || parentSessionId.trim().length === 0) {
+        asOptionalString(args.parentSessionId, 'parentSessionId') ?? context.sessionId ?? ''
+      if (parentSessionId.trim().length === 0 && context.callerDelegationId === undefined) {
         throw new Error('parentSessionId is required when no active calling session is present')
       }
 
@@ -129,6 +135,10 @@ export function createDelegationToolSpecs(
         parentSessionId,
         harness,
         prompt,
+        ...(context.callerDelegationId === undefined
+          ? {}
+          : { callerDelegationId: context.callerDelegationId }),
+        ...(context.callerHost === undefined ? {} : { callerHost: context.callerHost }),
         ...(name === undefined ? {} : { name }),
         ...(groupId === undefined ? {} : { groupId }),
         ...(cwd === undefined ? {} : { cwd }),
@@ -170,6 +180,7 @@ export function createDelegationToolSpecs(
 
       if (action === 'list') {
         const groupId = asOptionalNonEmptyString(args.groupId, 'groupId')
+        const rootRunId = asOptionalNonEmptyString(args.rootRunId, 'rootRunId')
         const status =
           args.status === undefined
             ? undefined
@@ -179,6 +190,7 @@ export function createDelegationToolSpecs(
 
         let records = service.listDelegations({
           ...(groupId === undefined ? {} : { groupId }),
+          ...(rootRunId === undefined ? {} : { rootRunId }),
           ...(status === undefined ? {} : { status }),
           ...(scopedSessionId === undefined ? {} : { parentSessionId: scopedSessionId }),
         })
@@ -272,14 +284,25 @@ export function createDelegationToolSpecs(
               : rawIds
             : undefined
         const groupId = asOptionalNonEmptyString(args.groupId, 'groupId')
+        const rootRunId = asOptionalNonEmptyString(args.rootRunId, 'rootRunId')
+        const cascade = asOptionalBoolean(args.cascade, 'cascade')
 
-        if (delegationIds !== undefined || (delegationId === undefined && groupId !== undefined)) {
-          const parentSessionId = delegationIds === undefined ? scopedSessionId : undefined
+        if (
+          (cancel && cascade === true) ||
+          delegationIds !== undefined ||
+          (delegationId === undefined && (groupId !== undefined || rootRunId !== undefined))
+        ) {
+          const batchIds =
+            delegationIds ?? (delegationId !== undefined ? [delegationId] : undefined)
+          const parentSessionId =
+            batchIds === undefined && rootRunId === undefined ? scopedSessionId : undefined
           const result = await service.closeMany(
             {
-              ...(delegationIds === undefined ? {} : { delegationIds }),
+              ...(batchIds === undefined ? {} : { delegationIds: batchIds }),
               ...(groupId === undefined ? {} : { groupId }),
+              ...(rootRunId === undefined ? {} : { rootRunId }),
               ...(parentSessionId === undefined ? {} : { parentSessionId }),
+              ...(cascade === undefined ? {} : { cascade }),
             },
             cancel,
           )
@@ -291,7 +314,7 @@ export function createDelegationToolSpecs(
 
         if (delegationId === undefined) {
           throw new Error(
-            `delegationId, delegationIds, or groupId is required for action=${action}`,
+            `delegationId, delegationIds, groupId, or rootRunId is required for action=${action}`,
           )
         }
         return { delegation: toDelegationReceipt(await service.close(delegationId, cancel)) }

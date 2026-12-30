@@ -11,6 +11,7 @@ import type {
 import { StdioChildSession } from '../stdio/child-session.js'
 import { JsonlTransport } from '../stdio/jsonl-transport.js'
 import { PendingRequests } from '../stdio/pending-requests.js'
+import { buildTurnMetrics } from './turn-metrics.js'
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 20_000
 const DEFAULT_CLOSE_GRACE_MS = 1_000
@@ -57,6 +58,8 @@ interface CodexTurn {
   readonly status: string
   readonly items?: readonly AgentItem[]
   readonly error?: { readonly message: string } | null
+  readonly usage?: Readonly<Record<string, unknown>>
+  readonly model?: string
 }
 
 interface CodexNotification {
@@ -73,6 +76,8 @@ interface CodexRpcResult {
 
 interface ActiveTurnState {
   id?: string
+  readonly startedAt: number
+  toolCallCount: number
   readonly messages: string[]
   readonly early: Array<readonly [string, CodexNotification]>
 }
@@ -199,6 +204,13 @@ export class CodexAppServerDriver implements DelegationDriver {
         if (item?.type === 'agentMessage' && typeof item.text === 'string') {
           if (item.phase === 'commentary') request.onProgress?.(item.text)
           else current.messages.push(item.text)
+        } else if (
+          item?.type === 'commandExecution' ||
+          item?.type === 'fileChange' ||
+          item?.type === 'mcpToolCall' ||
+          item?.type === 'toolCall'
+        ) {
+          current.toolCallCount += 1
         }
         return
       }
@@ -217,16 +229,28 @@ export class CodexAppServerDriver implements DelegationDriver {
           .join('\n')
       const ok = turn.status === 'completed'
       const aborted = turn.status === 'interrupted'
+      const metrics = buildTurnMetrics({
+        durationMs: Date.now() - current.startedAt,
+        usage: turn.usage,
+        toolCallCount: current.toolCallCount,
+        model: turn.model ?? request.model,
+      })
       settle({
         ok,
         text,
         aborted,
         ...(!ok && !aborted ? { error: turn.error?.message ?? `Codex turn ${turn.status}` } : {}),
+        ...(metrics === undefined ? {} : { metrics }),
       })
     }
 
     const startTurn = async (text: string) => {
-      const turnState: ActiveTurnState = { messages: [], early: [] }
+      const turnState: ActiveTurnState = {
+        startedAt: Date.now(),
+        toolCallCount: 0,
+        messages: [],
+        early: [],
+      }
       active = turnState
       try {
         const { turn } = await call('turn/start', {

@@ -37,6 +37,7 @@ import type {
 import { KeyedQueue } from './keyed-queue.js'
 import {
   type Clock,
+  type DelegationTargetDispatcher,
   type FileSystemPort,
   type Logger,
   noopLogger,
@@ -148,6 +149,7 @@ export interface WakeupServiceDeps {
   readonly runner: ScriptRunner
   readonly streamFactory: StreamProcessFactory
   readonly dispatcher: SessionDispatcher
+  readonly delegationDispatcher?: DelegationTargetDispatcher
   readonly fs: FileSystemPort
   readonly config?: WakeupPluginConfig
   readonly clock?: Clock
@@ -160,7 +162,9 @@ interface DeferredEvaluation {
 }
 
 function scopeKeyForRule(rule: RuleRecord): string {
-  return rule.target.kind === 'session' ? `session:${rule.target.sessionId}` : `rule:${rule.id}`
+  if (rule.target.kind === 'session') return `session:${rule.target.sessionId}`
+  if (rule.target.kind === 'delegation') return `delegation:${rule.target.delegationId}`
+  return `rule:${rule.id}`
 }
 
 /**
@@ -183,6 +187,7 @@ export class WakeupService {
   private readonly ruleVersions = new Map<string, number>()
   private readonly awaitingTurnEndByRule = new Set<string>()
   private readonly deferredAfterTurnEnd = new Map<string, DeferredEvaluation>()
+  private delegationDispatcher: DelegationTargetDispatcher | undefined
   private started = false
   private disposed = false
 
@@ -190,6 +195,7 @@ export class WakeupService {
     this.clock = deps.clock ?? systemClock
     this.logger = deps.logger ?? noopLogger
     this.config = deps.config ?? {}
+    this.delegationDispatcher = deps.delegationDispatcher
     this.scripts = new ScriptRegistry(deps.repository, deps.fs, this.clock)
     this.evaluator = new RuleEvaluator(this.scripts, deps.runner, this.config)
     this.scheduler = new RuleScheduler(
@@ -210,6 +216,14 @@ export class WakeupService {
       this.clock,
       this.logger,
     )
+  }
+
+  setDelegationDispatcher(dispatcher: DelegationTargetDispatcher | undefined): void {
+    this.delegationDispatcher = dispatcher
+  }
+
+  getDelegationDispatcher(): DelegationTargetDispatcher | undefined {
+    return this.delegationDispatcher
   }
 
   async start(): Promise<void> {
@@ -832,12 +846,23 @@ export class WakeupService {
           stagedContexts: [],
         })
         let delivered: { readonly delivered: boolean; readonly sessionId?: string }
+        const dispatchMeta = {
+          ruleId: rule.id,
+          ruleName: rule.name,
+          triggerKind,
+        }
         try {
-          delivered = await this.deps.dispatcher.inject(rule.target, text, {
-            ruleId: rule.id,
-            ruleName: rule.name,
-            triggerKind,
-          })
+          if (rule.target.kind === 'delegation' && this.delegationDispatcher !== undefined) {
+            delivered = this.delegationDispatcher.injectDelegation
+              ? await this.delegationDispatcher.injectDelegation(
+                  rule.target.delegationId,
+                  text,
+                  dispatchMeta,
+                )
+              : { delivered: false }
+          } else {
+            delivered = await this.deps.dispatcher.inject(rule.target, text, dispatchMeta)
+          }
         } catch (error: unknown) {
           return this.recordEvaluationFailure(
             rule,
@@ -898,17 +923,27 @@ export class WakeupService {
             contextBlocks: blocks,
             stagedContexts: stagedToConsume,
           })
+          const dispatchMeta = {
+            ruleId: rule.id,
+            ruleName: rule.name,
+            triggerKind,
+          }
           try {
-            await this.deps.dispatcher.wakeup(
-              rule.target,
-              decision.action as 'followup' | 'steer',
-              text,
-              {
-                ruleId: rule.id,
-                ruleName: rule.name,
-                triggerKind,
-              },
-            )
+            if (rule.target.kind === 'delegation' && this.delegationDispatcher !== undefined) {
+              await this.delegationDispatcher.wakeupDelegation(
+                rule.target.delegationId,
+                decision.action as 'followup' | 'steer',
+                text,
+                dispatchMeta,
+              )
+            } else {
+              await this.deps.dispatcher.wakeup(
+                rule.target,
+                decision.action as 'followup' | 'steer',
+                text,
+                dispatchMeta,
+              )
+            }
           } catch (error: unknown) {
             return {
               kind: 'error' as const,

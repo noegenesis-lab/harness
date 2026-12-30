@@ -89,6 +89,11 @@ export class DshSessionDispatcher implements SessionDispatcher {
       }
       return this.resolveExistingSessionAgent(newSessionId)
     }
+    if (target.kind === 'delegation') {
+      throw new Error(
+        `Target kind "delegation" ("${target.delegationId}") requires a registered DelegationTargetDispatcher`,
+      )
+    }
     return this.resolveExistingSessionAgent(target.sessionId)
   }
 

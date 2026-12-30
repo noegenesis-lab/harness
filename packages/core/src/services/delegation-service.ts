@@ -34,6 +34,7 @@ import { KeyedQueue } from './keyed-queue.js'
 import {
   type Clock,
   type DelegationRepository,
+  type DelegationTargetDispatcher,
   type FileSystemPort,
   type Logger,
   noopLogger,
@@ -56,6 +57,8 @@ export interface DelegationServiceConfig {
   readonly outputsDir?: string
   /** Optional opt-in recursion depth cap (`undefined` = unlimited, per maximum-freedom principle). */
   readonly maxDepth?: number
+  /** Optional opt-in active (`starting` + `running`) agent concurrency cap (`undefined` = unlimited). */
+  readonly maxActiveAgents?: number
   /** Optional default working directory when `spawn.cwd` is omitted. */
   readonly defaultCwd?: string
 }
@@ -72,6 +75,12 @@ export interface DelegationServiceDeps {
 
 export interface SpawnDelegationRequest {
   readonly parentSessionId: string
+  /** Explicit caller delegation ID (e.g. from `NOEMA_CALLER_DELEGATION_ID`) for multi-level recursion. */
+  readonly callerDelegationId?: string
+  /** Optional root run identifier inherited across the delegation tree (defaults to new root ID). */
+  readonly rootRunId?: string
+  /** Optional host identifier initiating the delegation (e.g. `dsh`, `pi`, `agy`, `codex`, `daemon`). */
+  readonly callerHost?: string
   readonly harness: DelegationHarness
   readonly prompt: string
   readonly name?: string
@@ -91,6 +100,9 @@ export interface SpawnDelegationResult {
   readonly harness: DelegationHarness
   readonly cwd: string
   readonly depth: number
+  readonly rootRunId: string
+  readonly parentDelegationId?: string
+  readonly callerHost?: string
   readonly notifyMode: DelegationNotifyMode
   readonly groupId?: string
   readonly name?: string
@@ -115,7 +127,14 @@ export interface SendDelegationResult {
 export interface CloseManyDelegationsRequest {
   readonly delegationIds?: readonly string[]
   readonly groupId?: string
+  readonly rootRunId?: string
   readonly parentSessionId?: string
+  readonly cascade?: boolean
+}
+
+export interface CancelSubtreeRequest {
+  readonly delegationId?: string
+  readonly rootRunId?: string
 }
 
 export interface CloseManyDelegationsResult {
@@ -180,6 +199,7 @@ export class DelegationService {
   private readonly waiters = new Set<() => void>()
   private readonly mutations = new KeyedQueue()
   private readonly sendQueue = new KeyedQueue()
+  private readonly targetDispatcher: DelegationTargetDispatcher
   private started = false
   private disposed = false
 
@@ -194,6 +214,22 @@ export class DelegationService {
       this.config.maxPreviewChars,
       this.config.outputsDir,
     )
+    this.targetDispatcher = {
+      wakeupDelegation: async (delegationId, mode, text) => {
+        const res = await this.send({ delegationId, message: text, mode })
+        return { sessionId: res.delegationId }
+      },
+    }
+    const host = deps.wakeupService as Partial<{
+      setDelegationDispatcher(dispatcher: DelegationTargetDispatcher | undefined): void
+      getDelegationDispatcher(): DelegationTargetDispatcher | undefined
+    }>
+    if (
+      typeof host.setDelegationDispatcher === 'function' &&
+      host.getDelegationDispatcher?.() === undefined
+    ) {
+      host.setDelegationDispatcher(this.targetDispatcher)
+    }
     for (const driver of deps.drivers) {
       this.driverMap.set(driver.harness, driver)
     }
@@ -243,6 +279,16 @@ export class DelegationService {
   async dispose(): Promise<void> {
     if (this.disposed) return
     this.disposed = true
+    const host = this.deps.wakeupService as Partial<{
+      setDelegationDispatcher(dispatcher: DelegationTargetDispatcher | undefined): void
+      getDelegationDispatcher(): DelegationTargetDispatcher | undefined
+    }>
+    if (
+      typeof host.setDelegationDispatcher === 'function' &&
+      host.getDelegationDispatcher?.() === this.targetDispatcher
+    ) {
+      host.setDelegationDispatcher(undefined)
+    }
     this.notifyWaiters()
     const entries = [...this.handles.entries()]
     this.handles.clear()
@@ -256,11 +302,20 @@ export class DelegationService {
 
   listDelegations(filter?: {
     readonly groupId?: string
+    readonly rootRunId?: string
+    readonly parentDelegationId?: string
     readonly status?: DelegationStatus
     readonly parentSessionId?: string
   }): DelegationRecord[] {
     return this.deps.repository.listDelegations().filter((r) => {
       if (filter?.groupId !== undefined && r.groupId !== filter.groupId) return false
+      if (filter?.rootRunId !== undefined && r.rootRunId !== filter.rootRunId) return false
+      if (
+        filter?.parentDelegationId !== undefined &&
+        r.parentDelegationId !== filter.parentDelegationId
+      ) {
+        return false
+      }
       if (filter?.status !== undefined && r.status !== filter.status) return false
       if (filter?.parentSessionId !== undefined && r.parentSessionId !== filter.parentSessionId) {
         return false
@@ -299,74 +354,117 @@ export class DelegationService {
       throw new Error('groupId is required when notify is "on_group_settled"')
     }
 
-    const inheritedDepth = Number.parseInt(process.env.NOEMA_DELEGATION_DEPTH ?? '0', 10)
-    const depth = (Number.isFinite(inheritedDepth) && inheritedDepth >= 0 ? inheritedDepth : 0) + 1
+    const id = `del-${sanitizeFragment(req.name ?? req.harness)}-${randomUUID().slice(0, 8)}`
+    let depth: number
+    let rootRunId: string
+    let parentDelegationId: string | undefined
+    let parentSessionId = req.parentSessionId
+    let callerHost = req.callerHost
+
+    if (req.callerDelegationId !== undefined && req.callerDelegationId.trim().length > 0) {
+      const callerId = req.callerDelegationId.trim()
+      const caller = this.deps.repository.getDelegation(callerId)
+      if (caller === undefined) {
+        throw new Error(`Caller delegation "${callerId}" not found`)
+      }
+      parentDelegationId = caller.id
+      depth = caller.depth + 1
+      rootRunId = caller.rootRunId ?? caller.id
+      if (parentSessionId.trim().length === 0) {
+        parentSessionId = caller.parentSessionId
+      }
+      if (callerHost === undefined && caller.callerHost !== undefined) {
+        callerHost = caller.callerHost
+      }
+    } else {
+      const inheritedDepth = Number.parseInt(process.env.NOEMA_DELEGATION_DEPTH ?? '0', 10)
+      depth = (Number.isFinite(inheritedDepth) && inheritedDepth >= 0 ? inheritedDepth : 0) + 1
+      rootRunId = req.rootRunId?.trim() || id
+    }
+
     if (this.config.maxDepth !== undefined && depth > this.config.maxDepth) {
       throw new Error(
         `Delegation depth ${depth} exceeds configured maxDepth ${this.config.maxDepth}`,
       )
     }
 
-    const id = `del-${sanitizeFragment(req.name ?? req.harness)}-${randomUUID().slice(0, 8)}`
     const cwd = req.cwd?.trim() || this.config.defaultCwd || process.cwd()
 
     // Serialize group rule binding + initial record insertion with concurrent group closures
     // while keeping driver startup outside the lock so fan-out launches remain parallel.
     const setupKey =
       req.groupId !== undefined
-        ? groupCoordinationKey(req.parentSessionId, req.groupId)
+        ? groupCoordinationKey(parentSessionId, req.groupId, parentDelegationId)
         : `delegation:${id}`
 
-    const { initialRecord, notifyRuleId, createdDedicatedRule } = await this.mutations.enqueue(
-      setupKey,
-      async () => {
-        if (this.disposed) {
-          throw new Error('DelegationService is disposed')
+    const insertInitialRecord = async () => {
+      if (this.disposed) {
+        throw new Error('DelegationService is disposed')
+      }
+      if (this.config.maxActiveAgents !== undefined) {
+        const activeCount = this.deps.repository
+          .listDelegations()
+          .filter((r) => r.status === 'starting' || r.status === 'running').length
+        if (activeCount >= this.config.maxActiveAgents) {
+          throw new Error(
+            `Active delegation count (${activeCount}) reached configured maxActiveAgents (${this.config.maxActiveAgents})`,
+          )
         }
-        const nowIso = new Date(this.clock.now()).toISOString()
-        const binding = await this.notifications.bindRuleForSpawn({
-          delegationId: id,
-          parentSessionId: req.parentSessionId,
-          harness: req.harness,
-          notifyMode,
-          ...(req.name === undefined ? {} : { name: req.name }),
-          ...(req.groupId === undefined ? {} : { groupId: req.groupId }),
-        })
+      }
+      const nowIso = new Date(this.clock.now()).toISOString()
+      const binding = await this.notifications.bindRuleForSpawn({
+        delegationId: id,
+        parentSessionId,
+        harness: req.harness,
+        notifyMode,
+        ...(parentDelegationId === undefined ? {} : { parentDelegationId }),
+        ...(req.name === undefined ? {} : { name: req.name }),
+        ...(req.groupId === undefined ? {} : { groupId: req.groupId }),
+      })
 
-        const firstTurn: DelegationTurnRecord = {
-          turnIndex: 1,
-          sentAt: nowIso,
-          promptPreview: truncatePreview(req.prompt, MAX_PROMPT_PREVIEW_CHARS).preview,
-        }
+      const firstTurn: DelegationTurnRecord = {
+        turnIndex: 1,
+        sentAt: nowIso,
+        promptPreview: truncatePreview(req.prompt, MAX_PROMPT_PREVIEW_CHARS).preview,
+      }
 
-        const record: DelegationRecord = {
-          id,
-          parentSessionId: req.parentSessionId,
-          harness: req.harness,
-          cwd,
-          status: 'starting',
-          depth,
-          notifyMode,
-          turns: [firstTurn],
-          createdAt: nowIso,
-          updatedAt: nowIso,
-          ...(req.groupId === undefined ? {} : { groupId: req.groupId }),
-          ...(req.name === undefined ? {} : { name: req.name }),
-          ...(req.model === undefined ? {} : { model: req.model }),
-          ...(req.extraArgs === undefined ? {} : { extraArgs: [...req.extraArgs] }),
-          ...(req.customCommand === undefined ? {} : { customCommand: [...req.customCommand] }),
-          ...(req.customProtocol === undefined ? {} : { customProtocol: req.customProtocol }),
-          ...(req.resumeSessionId === undefined ? {} : { remoteSessionId: req.resumeSessionId }),
-          ...(binding.notifyRuleId === undefined ? {} : { notifyRuleId: binding.notifyRuleId }),
-        }
-        await this.deps.repository.putDelegation(record)
-        return {
-          initialRecord: record,
-          notifyRuleId: binding.notifyRuleId,
-          createdDedicatedRule: binding.createdDedicatedRule,
-        }
-      },
-    )
+      const record: DelegationRecord = {
+        id,
+        parentSessionId,
+        rootRunId,
+        harness: req.harness,
+        cwd,
+        status: 'starting',
+        depth,
+        notifyMode,
+        turns: [firstTurn],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        ...(parentDelegationId === undefined ? {} : { parentDelegationId }),
+        ...(callerHost === undefined ? {} : { callerHost }),
+        ...(req.groupId === undefined ? {} : { groupId: req.groupId }),
+        ...(req.name === undefined ? {} : { name: req.name }),
+        ...(req.model === undefined ? {} : { model: req.model }),
+        ...(req.extraArgs === undefined ? {} : { extraArgs: [...req.extraArgs] }),
+        ...(req.customCommand === undefined ? {} : { customCommand: [...req.customCommand] }),
+        ...(req.customProtocol === undefined ? {} : { customProtocol: req.customProtocol }),
+        ...(req.resumeSessionId === undefined ? {} : { remoteSessionId: req.resumeSessionId }),
+        ...(binding.notifyRuleId === undefined ? {} : { notifyRuleId: binding.notifyRuleId }),
+      }
+      await this.deps.repository.putDelegation(record)
+      return {
+        initialRecord: record,
+        notifyRuleId: binding.notifyRuleId,
+        createdDedicatedRule: binding.createdDedicatedRule,
+      }
+    }
+
+    const { initialRecord, notifyRuleId, createdDedicatedRule } =
+      this.config.maxActiveAgents !== undefined
+        ? await this.mutations.enqueue('spawn:limits', () =>
+            this.mutations.enqueue(setupKey, insertInitialRecord),
+          )
+        : await this.mutations.enqueue(setupKey, insertInitialRecord)
 
     try {
       const handle = await this.launchDriverHandle(driver, initialRecord, req.resumeSessionId)
@@ -418,7 +516,12 @@ export class DelegationService {
         harness: latest.harness,
         cwd: latest.cwd,
         depth: latest.depth,
+        rootRunId: latest.rootRunId ?? rootRunId,
         notifyMode: latest.notifyMode,
+        ...(latest.parentDelegationId === undefined
+          ? {}
+          : { parentDelegationId: latest.parentDelegationId }),
+        ...(latest.callerHost === undefined ? {} : { callerHost: latest.callerHost }),
         ...(latest.groupId === undefined ? {} : { groupId: latest.groupId }),
         ...(latest.name === undefined ? {} : { name: latest.name }),
         ...(latest.notifyRuleId === undefined ? {} : { notifyRuleId: latest.notifyRuleId }),
@@ -698,12 +801,39 @@ export class DelegationService {
     filter: CloseManyDelegationsRequest,
     cancel = false,
   ): Promise<CloseManyDelegationsResult> {
+    if (cancel && filter.cascade === true) {
+      if (filter.delegationIds !== undefined && filter.delegationIds.length > 0) {
+        const delegations: DelegationRecord[] = []
+        const seen = new Set<string>()
+        const errors: Array<{ readonly delegationId: string; readonly error: string }> = []
+        for (const id of new Set(filter.delegationIds)) {
+          const res = await this.cancelSubtree({ delegationId: id })
+          for (const rec of res.delegations) {
+            if (!seen.has(rec.id)) {
+              seen.add(rec.id)
+              delegations.push(rec)
+            }
+          }
+          errors.push(...res.errors)
+        }
+        return { delegations, errors }
+      }
+      if (filter.rootRunId !== undefined) {
+        return this.cancelSubtree({ rootRunId: filter.rootRunId })
+      }
+    }
+
     let targetIds: string[]
     if (filter.delegationIds !== undefined) {
       targetIds = [...new Set(filter.delegationIds)]
-    } else if (filter.groupId !== undefined || filter.parentSessionId !== undefined) {
+    } else if (
+      filter.groupId !== undefined ||
+      filter.rootRunId !== undefined ||
+      filter.parentSessionId !== undefined
+    ) {
       targetIds = this.listDelegations({
         ...(filter.groupId === undefined ? {} : { groupId: filter.groupId }),
+        ...(filter.rootRunId === undefined ? {} : { rootRunId: filter.rootRunId }),
         ...(filter.parentSessionId === undefined
           ? {}
           : { parentSessionId: filter.parentSessionId }),
@@ -711,7 +841,9 @@ export class DelegationService {
         .filter((r) => r.status !== 'closed' && r.status !== 'cancelled')
         .map((r) => r.id)
     } else {
-      throw new Error('At least one of delegationIds, groupId, or parentSessionId is required')
+      throw new Error(
+        'At least one of delegationIds, groupId, rootRunId, or parentSessionId is required',
+      )
     }
 
     const delegations: DelegationRecord[] = []
@@ -730,6 +862,81 @@ export class DelegationService {
       }),
     )
 
+    return { delegations, errors }
+  }
+
+  /**
+   * Cancel a delegation subtree rooted at `delegationId` (following `parentDelegationId`
+   * links) or all delegations sharing `rootRunId`. Cancels descendants leaves-first so
+   * child processes are always detached before parent state completes.
+   */
+  async cancelSubtree(selector: CancelSubtreeRequest): Promise<CloseManyDelegationsResult> {
+    if (selector.delegationId === undefined && selector.rootRunId === undefined) {
+      throw new Error('Either delegationId or rootRunId is required for cancelSubtree')
+    }
+
+    const all = this.deps.repository.listDelegations()
+    const targetIds: string[] = []
+
+    if (selector.delegationId !== undefined) {
+      const childrenByParent = new Map<string, DelegationRecord[]>()
+      for (const rec of all) {
+        if (rec.parentDelegationId !== undefined) {
+          const list = childrenByParent.get(rec.parentDelegationId) ?? []
+          list.push(rec)
+          childrenByParent.set(rec.parentDelegationId, list)
+        }
+      }
+      const rootExists = all.some((rec) => rec.id === selector.delegationId)
+      if (!rootExists) {
+        return {
+          delegations: [],
+          errors: [
+            {
+              delegationId: selector.delegationId,
+              error: `Delegation "${selector.delegationId}" not found`,
+            },
+          ],
+        }
+      }
+      const visited = new Set<string>()
+      const queue: string[] = [selector.delegationId]
+      while (queue.length > 0) {
+        const currentId = queue.shift()
+        if (currentId === undefined || visited.has(currentId)) continue
+        visited.add(currentId)
+        targetIds.push(currentId)
+        for (const child of childrenByParent.get(currentId) ?? []) {
+          if (!visited.has(child.id)) queue.push(child.id)
+        }
+      }
+      targetIds.reverse()
+    } else if (selector.rootRunId !== undefined) {
+      const matched = all
+        .filter((rec) => rec.rootRunId === selector.rootRunId || rec.id === selector.rootRunId)
+        .sort((a, b) => b.depth - a.depth)
+      for (const rec of matched) {
+        if (rec.status !== 'closed' && rec.status !== 'cancelled') {
+          targetIds.push(rec.id)
+        }
+      }
+    }
+
+    const delegations: DelegationRecord[] = []
+    const errors: Array<{ readonly delegationId: string; readonly error: string }> = []
+    for (const id of targetIds) {
+      try {
+        const rec = this.deps.repository.getDelegation(id)
+        if (rec === undefined || rec.status === 'closed' || rec.status === 'cancelled') continue
+        const cancelled = await this.close(id, true)
+        delegations.push(cancelled)
+      } catch (error: unknown) {
+        errors.push({
+          delegationId: id,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
     return { delegations, errors }
   }
 
@@ -1006,7 +1213,9 @@ export class DelegationService {
       env: {
         NOEMA_DELEGATION_DEPTH: String(record.depth),
         NOEMA_DELEGATION_ID: record.id,
+        NOEMA_CALLER_DELEGATION_ID: record.id,
         NOEMA_PARENT_SESSION_ID: record.parentSessionId,
+        ...(record.rootRunId === undefined ? {} : { NOEMA_ROOT_RUN_ID: record.rootRunId }),
       },
       onSessionId: (remoteSessionId) => {
         if (isUnboundOrRetired()) return
@@ -1113,6 +1322,7 @@ export class DelegationService {
         outputPreview: preview,
         ...(outputFilePath === undefined ? {} : { outputFilePath }),
         ...(result.error === undefined ? {} : { error: result.error }),
+        ...(result.metrics === undefined ? {} : { metrics: result.metrics }),
       })
 
       const remoteSessionId = result.remoteSessionId ?? current.remoteSessionId
@@ -1134,6 +1344,7 @@ export class DelegationService {
         outputPreview: preview,
         ...(outputFilePath === undefined ? {} : { outputFilePath }),
         ...(result.error === undefined ? {} : { error: result.error }),
+        ...(result.metrics === undefined ? {} : { metrics: result.metrics }),
       })
       // Enqueue delivery synchronously inside the coordination lock so group settlement
       // order strictly matches commit order without awaiting downstream dispatch in lock.
@@ -1224,14 +1435,14 @@ export class DelegationService {
    * `handleProcessExit`). Never holds any lock across subprocess I/O.
    */
   private withGroupThenDelegationLock<T>(
-    record: Pick<DelegationRecord, 'id' | 'parentSessionId' | 'groupId'>,
+    record: Pick<DelegationRecord, 'id' | 'parentSessionId' | 'groupId' | 'parentDelegationId'>,
     fn: () => Promise<T>,
   ): Promise<T> {
     if (record.groupId === undefined) {
       return this.mutations.enqueue(`delegation:${record.id}`, fn)
     }
     return this.mutations.enqueue(
-      groupCoordinationKey(record.parentSessionId, record.groupId),
+      groupCoordinationKey(record.parentSessionId, record.groupId, record.parentDelegationId),
       () => this.mutations.enqueue(`delegation:${record.id}`, fn),
     )
   }

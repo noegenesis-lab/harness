@@ -1,4 +1,9 @@
-import type { CustomCliProtocol, DelegationHarness, DelegationSendMode } from '../domain/types.js'
+import type {
+  CustomCliProtocol,
+  DelegationHarness,
+  DelegationSendMode,
+  TurnMetrics,
+} from '../domain/types.js'
 
 export interface DelegationTurnResult {
   readonly ok: boolean
@@ -7,6 +12,7 @@ export interface DelegationTurnResult {
   readonly error?: string
   readonly remoteSessionId?: string
   readonly usage?: Readonly<Record<string, unknown>>
+  readonly metrics?: TurnMetrics
   /**
    * True when the driver still has locally queued prompts that will settle in
    * subsequent `onTurnSettled` callbacks (FIFO). False/omitted means the driver

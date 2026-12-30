@@ -84,6 +84,7 @@ export {
   type StreamRestartPolicy,
   type StreamSourceRecord,
   type TriggerKind,
+  type TurnMetrics,
   type WakeupAction,
   type WakeupPluginConfig,
   type WakeupScriptDecision,
@@ -120,6 +121,7 @@ export type {
   DelegationTurnResult,
 } from './services/delegation-ports.js'
 export {
+  type CancelSubtreeRequest,
   type CloseManyDelegationsRequest,
   type CloseManyDelegationsResult,
   DelegationService,
@@ -139,6 +141,7 @@ export {
 export {
   type Clock,
   type DelegationRepository,
+  type DelegationTargetDispatcher,
   type DispatchMetadata,
   type FileSystemPort,
   type HarnessRepository,
