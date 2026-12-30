@@ -18,7 +18,7 @@
 
 ## Monorepo 包结构与依赖方向
 
-依赖严格单向流动：宿主适配包（`packages/dsh`、`packages/pi`、`packages/agy`、`packages/codex`）→ 核心包（`packages/core`）；在 `packages/core` 内部同样遵循 `runtime/` & `tools/` → `services/` → `domain/`。
+依赖严格单向流动：宿主适配包（`packages/dsh`、`packages/pi`、`packages/agy`、`packages/codex`）与中心守护包（`packages/daemon`）→ 核心包（`packages/core`）；在 `packages/core` 内部同样遵循 `runtime/` & `tools/` → `services/` → `domain/`。
 
 | 包 | 职责 |
 | --- | --- |
@@ -26,7 +26,8 @@
 | `@noegenesis/harness-dsh`（`packages/dsh`） | DeepSeek Harness Bundle：薄 Cordis 适配、`ctx.storageDomain` 仓储（含 `delegations` 表）、`agent.inject`/`followup`/`steer` + `sessionController` 派发、暴露全部 9 个工具与 DSH 插件展示元数据。 |
 | `@noegenesis/harness-pi`（`packages/pi`） | Pi Coding Agent Extension：薄 Pi 扩展入口、`pi.sendMessage({ triggerTurn: false })` / `pi.sendUserMessage({ deliverAs })` 派发、`agent_end` & `session_shutdown` 生命周期挂接、暴露全部 9 个工具与原子 JSON 文件持久化。 |
 | `@noegenesis/harness-agy`（`packages/agy`） | Google Antigravity Plugin：Sidecar 常驻守护（`sidecars/wakeup-daemon/sidecar.json`）+ 本地 Unix Socket IPC + 零依赖 Stdio MCP Server（`mcp_config.json`，含内嵌守护回退，暴露全部 9 个工具）+ `PreInvocation`/`Stop` Hooks（`hooks.json`）+ 官方 `agentapi` 派发器。 |
-| `@noegenesis/harness-codex`（`packages/codex`） | Codex CLI Adapter：私有 Unix Socket 常驻守护进程（`noema-codex daemon`，含 stale socket 清理）+ Stdio MCP 代理（`noema-codex mcp`，按请求 `_meta` 线程路由，暴露全部 9 个工具）+ fail-open `UserPromptSubmit`/`Stop` Hooks（`noema-codex hook`）+ `codex queue --resume` 派发器。 |
+| `@noegenesis/harness-codex`（`packages/codex`） | Codex CLI Adapter：私有 Unix Socket 常驻守护进程（`noema-codex daemon`，含 stale socket 清理）+ Stdio MCP 代理（`noema-codex mcp`，按请求 `_meta` 线程路由，暴露全部 9 个工具）+ fail-open `UserPromptSubmit`/`Stop` Hooks（`noema-codex hook`）+ `codex queue --resume` 派发器；支持通过 `NOEMA_DAEMON_SOCKET` 切换为中心 Daemon 代理。 |
+| `@noegenesis/harness-daemon`（`packages/daemon`） | Central Daemon & Dashboard：单实例 `noema daemon` CLI、无状态 `noema mcp` 代理、可配置 `sqlite`（内建 `node:sqlite` WAL）/ `turso`（可选 `@libsql/client`）仓储与 Append-Only `trace_events`、Unix Socket `0600` 双向反向 RPC 桥接、仅绑定 `127.0.0.1` 的 HTTP + SSE API 与零构建模块化大盘 UI（`public/`）。 |
 
 ## 代码禁区
 

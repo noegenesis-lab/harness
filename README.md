@@ -16,6 +16,7 @@ Instead of letting noisy chats, inboxes, or webhooks interrupt your agent on eve
 | [`@noegenesis/harness-pi`](packages/pi/README.md) | **Pi Coding Agent** | Native Pi extension backed by `pi.sendMessage({ triggerTurn: false })`, `pi.sendUserMessage({ deliverAs })`, `agent_end`, and atomic local persistence. |
 | [`@noegenesis/harness-agy`](packages/agy/README.md) | **Google Antigravity (`agy`)** | Native Antigravity plugin combining a persistent Sidecar daemon, stdio MCP server, `PreInvocation`/`Stop` hooks, and `agentapi` followups. |
 | [`@noegenesis/harness-codex`](packages/codex/README.md) | **Codex CLI** | Local daemon over private Unix socket combining stdio MCP tools, `UserPromptSubmit`/`Stop` hooks, and `codex queue` followups. |
+| [`@noegenesis/harness-daemon`](packages/daemon/README.md) | **Central Daemon & Dashboard** | Single-instance `noema daemon` CLI, stateless `noema mcp` proxy, configurable `sqlite`/`turso` storage, append-only `trace_events`, reverse-RPC host bridge, localhost HTTP/SSE API, and built-in dashboard UI. |
 | [`@noegenesis/harness-core`](packages/core/README.md) | **Host-agnostic Core** | Shared rule engine, script I/O contract, managed `ndjson`/`line` stream supervisor, cross-harness `DelegationService` (`pi`/`agy`/`dsh`/`codex`/`custom` stdio drivers), and canonical tool definitions. |
 
 ## Core Model
@@ -37,3 +38,4 @@ See each package's README for installation and usage instructions:
 - [Pi Coding Agent Guide (`@noegenesis/harness-pi`)](packages/pi/README.md)
 - [Google Antigravity Guide (`@noegenesis/harness-agy`)](packages/agy/README.md)
 - [Codex CLI Guide (`@noegenesis/harness-codex`)](packages/codex/README.md)
+- [Central Daemon & Dashboard Guide (`@noegenesis/harness-daemon`)](packages/daemon/README.md)

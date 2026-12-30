@@ -16,6 +16,7 @@
 | [`@noegenesis/harness-pi`](packages/pi/README.zh.md) | **Pi Coding Agent** | 原生 Pi 扩展，对接 `pi.sendMessage({ triggerTurn: false })`、`pi.sendUserMessage({ deliverAs })`、`agent_end` 与原子本地持久化。 |
 | [`@noegenesis/harness-agy`](packages/agy/README.zh.md) | **Google Antigravity (`agy`)** | 原生 Antigravity 插件，由常驻 Sidecar 守护进程、stdio MCP Server、`PreInvocation`/`Stop` Hooks 与 `agentapi` 唤醒组成。 |
 | [`@noegenesis/harness-codex`](packages/codex/README.zh.md) | **Codex CLI** | 基于私有 Unix Socket 的本地常驻守护进程，整合 stdio MCP 工具、`UserPromptSubmit`/`Stop` Hooks 与 `codex queue` 唤醒。 |
+| [`@noegenesis/harness-daemon`](packages/daemon/README.md) | **中心 Daemon 与大盘** | 单实例 `noema daemon` CLI、无状态 `noema mcp` 代理、可配置 `sqlite`/`turso` 存储、Append-Only `trace_events`、宿主反向 RPC 桥接、本地 HTTP/SSE API 与内置大盘 UI。 |
 | [`@noegenesis/harness-core`](packages/core/README.md) | **宿主无关核心引擎** | 共享规则引擎、脚本 I/O 契约、通用 `ndjson`/`line` 流源托管、跨 Harness 多轮委派引擎（`pi`/`agy`/`dsh`/`codex`/`custom` stdio Driver）与统一工具定义。 |
 
 ## 核心设计
@@ -37,3 +38,4 @@
 - [Pi Coding Agent 使用指南（`@noegenesis/harness-pi`）](packages/pi/README.zh.md)
 - [Google Antigravity 使用指南（`@noegenesis/harness-agy`）](packages/agy/README.zh.md)
 - [Codex CLI 使用指南（`@noegenesis/harness-codex`）](packages/codex/README.zh.md)
+- [中心 Daemon 与大盘使用指南（`@noegenesis/harness-daemon`）](packages/daemon/README.md)
