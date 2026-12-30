@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { chmod, mkdir, stat, unlink } from 'node:fs/promises'
 import { createServer, type Server, type Socket } from 'node:net'
 import { dirname } from 'node:path'
@@ -5,8 +6,10 @@ import {
   type CanonicalToolSpec,
   createHarnessToolSpecs,
   type DelegationService,
+  type DispatchMetadata,
   type WakeupService,
 } from '@noegenesis/harness-core'
+import type { HostReverseDispatchHandler } from './dispatcher.js'
 import {
   type DaemonIpcRequestPayload,
   type DaemonIpcResponse,
@@ -36,6 +39,8 @@ export interface DaemonIpcServerDeps {
   readonly delegation: DelegationService
   readonly traces: DaemonTraceStore
   readonly getConnectedHosts: () => readonly string[]
+  readonly registerHost?: (hostId: string, handler: HostReverseDispatchHandler) => void
+  readonly unregisterHost?: (hostId: string) => void
   readonly getHttpUrl?: () => string | undefined
   readonly onRequestStop?: () => void
   readonly onToolCallTrace?: (
@@ -46,7 +51,22 @@ export interface DaemonIpcServerDeps {
   ) => void
 }
 
-type DaemonIpcRequest = DaemonIpcRequestPayload & { readonly id: string }
+type DaemonIpcRequest =
+  | (DaemonIpcRequestPayload & { readonly id: string })
+  | {
+      readonly id: string
+      readonly method: 'host/register'
+      readonly params: { readonly hostId: string }
+    }
+
+interface PendingReverseCall {
+  readonly socket: Socket
+  readonly resolve: (value: unknown) => void
+  readonly reject: (err: Error) => void
+  readonly timer: ReturnType<typeof setTimeout>
+}
+
+const REVERSE_DISPATCH_TIMEOUT_MS = 30_000
 
 /**
  * Single-instance Unix socket (`0600`) NDJSON IPC server exposing daemon tools,
@@ -55,6 +75,7 @@ type DaemonIpcRequest = DaemonIpcRequestPayload & { readonly id: string }
 export class DaemonIpcServer {
   private server: Server | undefined
   private boundSocketIno: number | undefined
+  private readonly pendingReverse = new Map<string, PendingReverseCall>()
   private readonly toolSpecs: readonly CanonicalToolSpec[]
   private readonly toolSpecByName: ReadonlyMap<string, CanonicalToolSpec>
   private readonly toolListItems: ReadonlyArray<{
@@ -95,9 +116,23 @@ export class DaemonIpcServer {
 
       await new Promise<void>((resolve, reject) => {
         const server = createServer((socket) => {
+          const registeredHostIds = new Set<string>()
           socket.setEncoding('utf8')
           socket.on('error', () => {
             // Ignore disconnects from short-lived CLI/hook clients.
+          })
+          socket.on('close', () => {
+            for (const hostId of registeredHostIds) {
+              this.deps.unregisterHost?.(hostId)
+            }
+            registeredHostIds.clear()
+            for (const [id, entry] of this.pendingReverse.entries()) {
+              if (entry.socket === socket) {
+                this.pendingReverse.delete(id)
+                clearTimeout(entry.timer)
+                entry.reject(new Error('Connected host socket closed during dispatch'))
+              }
+            }
           })
           let buffer = ''
           socket.on('data', (chunk: string) => {
@@ -107,7 +142,7 @@ export class DaemonIpcServer {
               const line = buffer.slice(0, idx).trim()
               buffer = buffer.slice(idx + 1)
               if (line.length > 0) {
-                void this.handleLine(line, socket)
+                void this.handleLine(line, socket, registeredHostIds)
               }
               idx = buffer.indexOf('\n')
             }
@@ -138,6 +173,11 @@ export class DaemonIpcServer {
   }
 
   async stop(): Promise<void> {
+    for (const [id, entry] of this.pendingReverse.entries()) {
+      this.pendingReverse.delete(id)
+      clearTimeout(entry.timer)
+      entry.reject(new Error('Daemon IPC server stopped'))
+    }
     const server = this.server
     this.server = undefined
     if (server !== undefined) {
@@ -158,16 +198,37 @@ export class DaemonIpcServer {
     this.boundSocketIno = undefined
   }
 
-  private async handleLine(line: string, socket: Socket): Promise<void> {
-    let req: DaemonIpcRequest
+  private async handleLine(
+    line: string,
+    socket: Socket,
+    registeredHostIds: Set<string>,
+  ): Promise<void> {
+    let parsed: Record<string, unknown>
     try {
-      req = JSON.parse(line) as DaemonIpcRequest
+      parsed = JSON.parse(line) as Record<string, unknown>
     } catch {
       this.write(socket, { id: 'unknown', ok: false, error: 'Malformed JSON request' })
       return
     }
+    // Response to an outgoing reverse `host/dispatch` call (no `method` field).
+    if (typeof parsed.method !== 'string' && typeof parsed.id === 'string') {
+      const entry = this.pendingReverse.get(parsed.id)
+      if (entry !== undefined && entry.socket === socket) {
+        this.pendingReverse.delete(parsed.id)
+        clearTimeout(entry.timer)
+        if (parsed.ok === true) {
+          entry.resolve(parsed.result)
+        } else {
+          entry.reject(
+            new Error(typeof parsed.error === 'string' ? parsed.error : 'Host dispatch failed'),
+          )
+        }
+      }
+      return
+    }
+    const req = parsed as unknown as DaemonIpcRequest
     try {
-      const result = await this.dispatch(req)
+      const result = await this.dispatch(req, socket, registeredHostIds)
       this.write(socket, { id: req.id, ok: true, result })
       if (req.method === 'daemon/stop') {
         this.deps.onRequestStop?.()
@@ -181,14 +242,70 @@ export class DaemonIpcServer {
     }
   }
 
+  private sendReverseDispatch<T>(socket: Socket, params: Record<string, unknown>): Promise<T> {
+    if (socket.destroyed || !socket.writable) {
+      return Promise.reject(new Error('Host socket is not writable'))
+    }
+    const id = randomUUID()
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingReverse.delete(id)
+        reject(new Error(`Host dispatch timed out after ${REVERSE_DISPATCH_TIMEOUT_MS}ms`))
+      }, REVERSE_DISPATCH_TIMEOUT_MS)
+      timer.unref?.()
+      this.pendingReverse.set(id, {
+        socket,
+        resolve: (v) => resolve(v as T),
+        reject,
+        timer,
+      })
+      socket.write(`${JSON.stringify({ id, method: 'host/dispatch', params })}\n`)
+    })
+  }
+
   private write(socket: Socket, resp: DaemonIpcResponse): void {
     if (!socket.destroyed && socket.writable) {
       socket.write(`${JSON.stringify(resp)}\n`)
     }
   }
 
-  private async dispatch(req: DaemonIpcRequest): Promise<unknown> {
+  private async dispatch(
+    req: DaemonIpcRequest,
+    socket: Socket,
+    registeredHostIds: Set<string>,
+  ): Promise<unknown> {
     switch (req.method) {
+      case 'host/register': {
+        const hostId = req.params.hostId?.trim()
+        if (!hostId) {
+          throw new Error('host/register requires a non-empty hostId')
+        }
+        if (this.deps.registerHost === undefined) {
+          throw new Error('Daemon does not support persistent host registration')
+        }
+        registeredHostIds.add(hostId)
+        this.deps.registerHost(hostId, {
+          inject: (sessionId: string, text: string, meta: DispatchMetadata) =>
+            this.sendReverseDispatch<{ readonly delivered: boolean; readonly sessionId?: string }>(
+              socket,
+              { action: 'inject', sessionId, text, meta },
+            ),
+          wakeup: (
+            sessionId: string,
+            mode: 'followup' | 'steer',
+            text: string,
+            meta: DispatchMetadata,
+          ) =>
+            this.sendReverseDispatch<{ readonly sessionId: string }>(socket, {
+              action: 'wakeup',
+              sessionId,
+              mode,
+              text,
+              meta,
+            }),
+        })
+        return { hostId, connected: true }
+      }
       case 'health': {
         const delegations = this.deps.delegation.listDelegations()
         const httpUrl = this.deps.getHttpUrl?.()

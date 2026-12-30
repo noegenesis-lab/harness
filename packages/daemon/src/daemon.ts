@@ -183,6 +183,8 @@ export async function startCentralDaemon(
     delegation,
     traces: store.traces,
     getConnectedHosts: () => dispatcher.listConnectedHosts(),
+    registerHost: (hostId, handler) => dispatcher.registerHost(hostId, handler),
+    unregisterHost: (hostId) => dispatcher.unregisterHost(hostId),
     getHttpUrl: () => http?.getUrl(),
     ...(options.onRequestStop === undefined ? {} : { onRequestStop: options.onRequestStop }),
     onToolCallTrace(toolName, args, result, context) {

@@ -10,6 +10,7 @@ import {
   harnessToolMetadata,
   JsonFileWakeupRepository,
   LocalFileSystemPort,
+  requestDaemon,
   WakeupService,
 } from '@noegenesis/harness-core'
 import { type AgentApiClient, AgySessionDispatcher } from './agy-dispatcher.js'
@@ -55,6 +56,7 @@ const TOOL_CALL_IPC_TIMEOUT_MS = 40_000
 
 export interface AgyMcpServerOptions {
   readonly paths?: Partial<AgyPaths>
+  readonly daemonSocketPath?: string
   readonly ipcClient?: IpcRequester
   readonly defaultSessionId?: string
   readonly serverVersion?: string
@@ -77,6 +79,8 @@ export interface AgyMcpServerOptions {
  */
 export class AgyMcpHandler {
   private readonly paths: AgyPaths
+  private readonly daemonSocketPath: string | undefined
+  private readonly callerDelegationId: string | undefined
   private readonly explicitIpcClient: IpcRequester | undefined
   private ipc: IpcRequester
   private readonly defaultSessionId: string | undefined
@@ -93,17 +97,22 @@ export class AgyMcpHandler {
 
   constructor(options: AgyMcpServerOptions = {}) {
     this.paths = resolveAgyPaths(options.paths)
+    this.daemonSocketPath =
+      options.daemonSocketPath?.trim() || process.env.NOEMA_DAEMON_SOCKET?.trim() || undefined
+    this.callerDelegationId = process.env.NOEMA_CALLER_DELEGATION_ID?.trim() || undefined
     this.explicitIpcClient = options.ipcClient
     this.ipc = options.ipcClient ?? new WakeupIpcClient(this.paths.socketPath)
     this.defaultSessionId = options.defaultSessionId ?? process.env.ANTIGRAVITY_CONVERSATION_ID
     this.serverVersion = options.serverVersion ?? PACKAGE_VERSION
     this.hasExplicitSocket =
+      this.daemonSocketPath !== undefined ||
       options.ipcClient !== undefined ||
       options.paths?.socketPath !== undefined ||
       options.paths?.dataDir !== undefined ||
       process.env.NOEMA_WAKEUP_SOCKET !== undefined ||
       process.env.NOEMA_WAKEUP_DATA_DIR !== undefined
-    this.embeddedDaemonEnabled = options.embeddedDaemon === true
+    this.embeddedDaemonEnabled =
+      this.daemonSocketPath === undefined && options.embeddedDaemon === true
     this.paused =
       options.paused ??
       (process.env.NOEMA_WAKEUP_PAUSED === '1' || process.env.NOEMA_WAKEUP_PAUSED === 'true')
@@ -347,6 +356,24 @@ export class AgyMcpHandler {
   private async invokeTool(name: string, args: unknown): Promise<unknown> {
     if (this.closed) {
       throw new Error('AgyMcpHandler is closed')
+    }
+    if (this.daemonSocketPath !== undefined) {
+      return requestDaemon(
+        this.daemonSocketPath,
+        {
+          method: 'tool/call',
+          params: {
+            name,
+            args,
+            callerHost: 'agy',
+            ...(this.defaultSessionId === undefined ? {} : { sessionId: this.defaultSessionId }),
+            ...(this.callerDelegationId === undefined
+              ? {}
+              : { callerDelegationId: this.callerDelegationId }),
+          },
+        },
+        TOOL_CALL_IPC_TIMEOUT_MS,
+      )
     }
     await this.ensureDaemon()
     if (this.closed) {

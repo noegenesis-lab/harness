@@ -1,3 +1,4 @@
+import { requestDaemon } from '@noegenesis/harness-core'
 import type { AgySessionCredentials } from './agy-dispatcher.js'
 import {
   type IpcRequester,
@@ -19,6 +20,7 @@ export interface AntigravityHookInput {
 
 export interface RunHookOptions {
   readonly paths?: Partial<AgyPaths>
+  readonly daemonSocketPath?: string
   readonly ipcClient?: IpcRequester
   readonly env?: NodeJS.ProcessEnv
 }
@@ -109,6 +111,8 @@ export async function runSessionStartHook(
   options?: RunHookOptions,
 ): Promise<SessionStartHookResponse> {
   const env = options?.env ?? process.env
+  const daemonSocket = options?.daemonSocketPath?.trim() || env.NOEMA_DAEMON_SOCKET?.trim()
+  if (daemonSocket) return {}
   const conversationId = resolveConversationId(input, env)
   const credentials = extractSessionCredentials(env)
   if (!conversationId && credentials === undefined) return {}
@@ -139,6 +143,8 @@ export async function runPreInvocationHook(
   options?: RunHookOptions,
 ): Promise<PreInvocationHookResponse> {
   const env = options?.env ?? process.env
+  const daemonSocket = options?.daemonSocketPath?.trim() || env.NOEMA_DAEMON_SOCKET?.trim()
+  if (daemonSocket) return {}
   const conversationId = resolveConversationId(input, env)
   if (!conversationId) return {}
   const credentials = extractSessionCredentials(env)
@@ -171,6 +177,24 @@ export async function runStopHook(
   const env = options?.env ?? process.env
   const conversationId = resolveConversationId(input, env)
   if (!conversationId) return { decision: 'allow' }
+  const daemonSocket = options?.daemonSocketPath?.trim() || env.NOEMA_DAEMON_SOCKET?.trim()
+  if (daemonSocket) {
+    try {
+      const releaseOnly =
+        input.continuationActive === true || input.terminationReason === 'USER_CANCELED'
+      await requestDaemon(
+        daemonSocket,
+        {
+          method: releaseOnly ? 'session/release-locks' : 'session/turn-end',
+          params: { sessionId: conversationId },
+        },
+        STOP_HOOK_IPC_TIMEOUT_MS,
+      )
+    } catch {
+      // Fail open when central daemon is offline.
+    }
+    return { decision: 'allow' }
+  }
   const credentials = extractSessionCredentials(env)
   try {
     return await sendHookIpc<StopHookResponse>(

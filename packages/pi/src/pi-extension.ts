@@ -6,6 +6,7 @@ import {
   ChildProcessStreamFactory,
   createDefaultDelegationDrivers,
   createHarnessToolSpecs,
+  DaemonHostConnection,
   type DelegationDriver,
   DelegationService,
   harnessToolMetadata,
@@ -155,9 +156,114 @@ export function mountPiExtension(
   return { ready }
 }
 
+/**
+ * Mounts Pi as a thin persistent client of the central `noema daemon` over Unix socket IPC.
+ * Forwards tool calls and `agent_end` events to the central daemon while handling reverse
+ * `host/dispatch` requests natively via `PiSessionDispatcher`.
+ */
+export function mountPiDaemonClient(
+  pi: PiExtensionAPI,
+  options: {
+    readonly daemonSocketPath: string
+    readonly hostId?: string
+    readonly defaultSessionId?: string
+    readonly callerDelegationId?: string
+  },
+): { readonly ready: Promise<DaemonHostConnection> } {
+  let activeSessionId = options.defaultSessionId ?? 'pi-session'
+  const hostId = options.hostId ?? 'pi'
+  const callerDelegationId =
+    options.callerDelegationId ?? (process.env.NOEMA_CALLER_DELEGATION_ID?.trim() || undefined)
+
+  const syncSessionId = (ctx?: PiExtensionContext) => {
+    if (ctx?.sessionId !== undefined && ctx.sessionId.length > 0) {
+      activeSessionId = ctx.sessionId
+    }
+  }
+
+  const dispatcher = new PiSessionDispatcher(pi, () => activeSessionId)
+  const conn = new DaemonHostConnection(options.daemonSocketPath, hostId, {
+    inject: (sessionId, text, meta) =>
+      dispatcher.inject({ kind: 'session', sessionId }, text, {
+        ...meta,
+        triggerKind: meta.triggerKind as 'timer' | 'turn_end' | 'event' | 'manual' | 'dry_run',
+      }),
+    wakeup: (sessionId, mode, text, meta) =>
+      dispatcher.wakeup({ kind: 'session', sessionId }, mode, text, {
+        ...meta,
+        triggerKind: meta.triggerKind as 'timer' | 'turn_end' | 'event' | 'manual' | 'dry_run',
+      }),
+  })
+
+  const ready = conn.connect().then(() => conn)
+
+  for (const template of harnessToolMetadata) {
+    pi.registerTool({
+      name: template.name,
+      label: template.label,
+      description: template.description,
+      parameters: template.parameters,
+      async execute(_toolCallId, params, _signal, _onUpdate, ctx?: PiExtensionContext) {
+        syncSessionId(ctx)
+        await ready
+        const result = await conn.request('tool/call', {
+          name: template.name,
+          args: params,
+          sessionId: activeSessionId,
+          callerHost: 'pi',
+          ...(callerDelegationId === undefined ? {} : { callerDelegationId }),
+        })
+        return {
+          content: [{ type: 'text', text: JSON.stringify(result) }],
+          details: result,
+        }
+      },
+    })
+  }
+
+  pi.on('session_start', (_event, ctx) => {
+    syncSessionId(ctx)
+  })
+  pi.on('session_switch', (_event, ctx) => {
+    syncSessionId(ctx)
+  })
+  pi.on('agent_end', async (_event, ctx) => {
+    syncSessionId(ctx)
+    try {
+      await ready
+      await conn.request('session/turn-end', { sessionId: activeSessionId })
+    } catch {
+      // Fail open when central daemon is offline.
+    }
+  })
+  pi.on('session_shutdown', async () => {
+    conn.close()
+  })
+
+  return { ready }
+}
+
 /** Create a customized Pi extension function with explicit options. */
-export function createPiWakeupExtension(options: PiWakeupExtensionOptions = {}) {
+export function createPiWakeupExtension(
+  options: PiWakeupExtensionOptions & { readonly daemonSocketPath?: string } = {},
+) {
   return function piWakeupExtension(pi: PiExtensionAPI): void {
+    const daemonSocketPath =
+      options.daemonSocketPath?.trim() || process.env.NOEMA_DAEMON_SOCKET?.trim()
+    if (daemonSocketPath) {
+      const { ready } = mountPiDaemonClient(pi, {
+        daemonSocketPath,
+        ...(options.defaultSessionId === undefined
+          ? {}
+          : { defaultSessionId: options.defaultSessionId }),
+      })
+      ready.catch((error: unknown) => {
+        options.logger?.error(
+          `[noema-harness] Pi daemon client startup failed: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      })
+      return
+    }
     const { ready } = mountPiExtension(pi, options)
     ready.catch((error: unknown) => {
       options.logger?.error(
@@ -169,6 +275,12 @@ export function createPiWakeupExtension(options: PiWakeupExtensionOptions = {}) 
 
 /** Default Pi Coding Agent extension entry point. */
 export default function piWakeupExtension(pi: PiExtensionAPI): void {
+  const daemonSocketPath = process.env.NOEMA_DAEMON_SOCKET?.trim()
+  if (daemonSocketPath) {
+    const { ready } = mountPiDaemonClient(pi, { daemonSocketPath })
+    ready.catch(() => {})
+    return
+  }
   const { ready } = mountPiExtension(pi)
   ready.catch(() => {})
 }

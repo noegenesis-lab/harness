@@ -19,9 +19,10 @@
 
 ## Phase 3：薄宿主迁移
 
-- [ ] `packages/agy`、`packages/codex`：迁移为无状态 MCP 代理 + Hooks 透传至中心 Daemon，逐步退休各会话自起的嵌入式 daemon。
-- [ ] `packages/dsh`、`packages/pi`：迁移为维持长连接的薄插件，支持中心 Daemon 反向调用宿主原生 `agent.followup()` / `pi.sendUserMessage()`。
-- [ ] 评估中心 Daemon 接管后的 `state.json` 遗留路径与 `.changes` 发版策略。
+- [x] `packages/core` 新增 `DaemonHostConnection` / `requestDaemon` 双向 Unix Socket 协议客户端，`packages/daemon` 支持 `host/register` 与反向 `host/dispatch`（断连自动注销）。
+- [x] `packages/agy`、`packages/codex`：支持通过 `NOEMA_DAEMON_SOCKET` 切换为无状态 MCP 代理 + Hook 透传至中心 Daemon（兼容保留原独立/嵌入式模式）。
+- [x] `packages/dsh`、`packages/pi`：新增 `mountDshDaemonClient` / `mountPiDaemonClient` 长连接薄客户端（通过 `NOEMA_DAEMON_SOCKET` 或 `daemonSocketPath` 启用），支持中心 Daemon 反向调用宿主原生 `agent.followup()` / `pi.sendUserMessage()`。
+- [ ] 评估中心 Daemon 接管后的 `state.json` 遗留路径、正式默认切换策略与 `.changes` 发版计划。
 
 ## Phase 4：Agent 大盘 UI
 

@@ -109,6 +109,15 @@ export {
 export { PiRpcDriver, type PiRpcDriverOptions } from './runtime/drivers/pi-rpc-driver.js'
 export { ChildProcessScriptRunner } from './runtime/execution/child-process-runner.js'
 export { ChildProcessStreamFactory } from './runtime/execution/child-process-stream.js'
+export {
+  type DaemonClientRequest,
+  type DaemonDispatchMeta,
+  DaemonHostConnection,
+  type DaemonHostDispatchHandler,
+  type DaemonHostDispatchParams,
+  DaemonSocketError,
+  requestDaemon,
+} from './runtime/ipc/daemon-client.js'
 export { LfLineSplitter } from './runtime/stdio/jsonl-stream-parser.js'
 export { InMemoryWakeupRepository } from './runtime/storage/in-memory-repo.js'
 export { JsonFileWakeupRepository } from './runtime/storage/json-file-repo.js'

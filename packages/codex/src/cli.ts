@@ -3,8 +3,9 @@ import { lstat, mkdir, stat, unlink } from 'node:fs/promises'
 import { createConnection, createServer, type Socket } from 'node:net'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
 import { text } from 'node:stream/consumers'
-import { LfLineSplitter } from '@noegenesis/harness-core'
+import { harnessToolMetadata, LfLineSplitter, requestDaemon } from '@noegenesis/harness-core'
 import type { CodexHookOutput } from './dispatcher.js'
 import {
   type CodexHostHandle,
@@ -18,6 +19,7 @@ const SOCKET_PROBE_TIMEOUT_MS = 500
 
 const dir = resolve(process.env.NOEMA_CODEX_DIR ?? join(homedir(), '.noema-wakeup', 'codex'))
 const socketPath = join(dir, 'host.sock')
+const centralDaemonSocket = process.env.NOEMA_DAEMON_SOCKET?.trim() || undefined
 const debugEnabled =
   process.env.NOEMA_CODEX_DEBUG === '1' || process.env.NOEMA_CODEX_DEBUG === 'true'
 
@@ -224,6 +226,112 @@ function connectMcp(): Socket {
   return socket
 }
 
+async function runCentralDaemonMcpProxy(daemonSocketPath: string): Promise<void> {
+  const callerDelegationId = process.env.NOEMA_CALLER_DELEGATION_ID?.trim() || undefined
+  const defaultSessionId = process.env.NOEMA_PARENT_SESSION_ID?.trim() || undefined
+  const write = (msg: Record<string, unknown>) => {
+    process.stdout.write(`${JSON.stringify(msg)}\n`)
+  }
+  const rl = createInterface({ input: process.stdin, crlfDelay: Number.POSITIVE_INFINITY })
+  for await (const line of rl) {
+    const trimmed = line.trim()
+    if (trimmed.length === 0) continue
+    let req: { id?: number | string | null; method?: string; params?: Record<string, unknown> }
+    try {
+      req = JSON.parse(trimmed) as typeof req
+    } catch {
+      continue
+    }
+    if (req.method === 'initialize') {
+      write({
+        jsonrpc: '2.0',
+        id: req.id,
+        result: {
+          protocolVersion:
+            typeof req.params?.protocolVersion === 'string'
+              ? req.params.protocolVersion
+              : '2025-06-18',
+          capabilities: { tools: {} },
+          serverInfo: { name: '@noegenesis/harness-codex', version: '0.1.0' },
+        },
+      })
+      continue
+    }
+    if (req.method === 'notifications/initialized' || req.method === 'initialized') continue
+    if (req.method === 'tools/list') {
+      write({
+        jsonrpc: '2.0',
+        id: req.id,
+        result: {
+          tools: harnessToolMetadata.map((t) => ({
+            name: t.name,
+            description: t.description,
+            inputSchema: t.parameters,
+          })),
+        },
+      })
+      continue
+    }
+    if (req.method === 'tools/call') {
+      const name = typeof req.params?.name === 'string' ? req.params.name : ''
+      const args = req.params?.arguments ?? {}
+      const meta = (req.params?._meta ?? {}) as {
+        threadId?: unknown
+        'x-codex-turn-metadata'?: { thread_id?: unknown }
+      }
+      const sessionId =
+        (typeof meta.threadId === 'string' && meta.threadId.trim().length > 0
+          ? meta.threadId.trim()
+          : undefined) ??
+        (typeof meta['x-codex-turn-metadata']?.thread_id === 'string' &&
+        meta['x-codex-turn-metadata'].thread_id.trim().length > 0
+          ? meta['x-codex-turn-metadata'].thread_id.trim()
+          : undefined) ??
+        defaultSessionId
+      try {
+        const result = await requestDaemon(
+          daemonSocketPath,
+          {
+            method: 'tool/call',
+            params: {
+              name,
+              args,
+              callerHost: 'codex',
+              ...(sessionId === undefined ? {} : { sessionId }),
+              ...(callerDelegationId === undefined ? {} : { callerDelegationId }),
+            },
+          },
+          40_000,
+        )
+        write({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: { content: [{ type: 'text', text: JSON.stringify(result) }] },
+        })
+      } catch (error: unknown) {
+        write({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: {
+            isError: true,
+            content: [
+              { type: 'text', text: error instanceof Error ? error.message : String(error) },
+            ],
+          },
+        })
+      }
+      continue
+    }
+    if (req.id !== undefined) {
+      write({
+        jsonrpc: '2.0',
+        id: req.id,
+        error: { code: -32601, message: `Method not found: ${req.method ?? ''}` },
+      })
+    }
+  }
+}
+
 async function hook(): Promise<void> {
   const raw = (await text(process.stdin)).trim()
   if (!raw) {
@@ -246,6 +354,29 @@ async function hook(): Promise<void> {
 
   const { hook_event_name, session_id, stop_hook_active } = parsed
   if (hook_event_name !== 'UserPromptSubmit' && hook_event_name !== 'Stop') {
+    process.stdout.write('{}\n')
+    return
+  }
+
+  if (centralDaemonSocket !== undefined) {
+    if (
+      hook_event_name === 'Stop' &&
+      typeof session_id === 'string' &&
+      session_id.trim().length > 0
+    ) {
+      try {
+        await requestDaemon(
+          centralDaemonSocket,
+          {
+            method: stop_hook_active === true ? 'session/release-locks' : 'session/turn-end',
+            params: { sessionId: session_id.trim() },
+          },
+          12_000,
+        )
+      } catch {
+        // Fail open when central daemon is offline.
+      }
+    }
     process.stdout.write('{}\n')
     return
   }
@@ -298,7 +429,11 @@ async function main(): Promise<void> {
       await hook()
       break
     case 'mcp':
-      process.stdin.pipe(connectMcp()).pipe(process.stdout)
+      if (centralDaemonSocket !== undefined) {
+        await runCentralDaemonMcpProxy(centralDaemonSocket)
+      } else {
+        process.stdin.pipe(connectMcp()).pipe(process.stdout)
+      }
       break
     default:
       console.error('Usage: noema-codex daemon | mcp | hook')

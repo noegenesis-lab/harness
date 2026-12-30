@@ -1,6 +1,8 @@
 import {
   createHarnessToolSpecs,
+  type DaemonHostConnection,
   type DelegationService,
+  harnessToolMetadata,
   type WakeupService,
 } from '@noegenesis/harness-core'
 import type { DshContentBlock, DshJsonSchemaNode, DshToolsService } from './dsh-host-types.js'
@@ -35,6 +37,43 @@ export function registerWakeupTools(
         return spec.execute(rawArgs, {
           ...(sessionId === undefined ? {} : { sessionId }),
           signal: exec.signal,
+        })
+      },
+    }),
+  )
+  return () => {
+    for (const dispose of disposers) {
+      dispose()
+    }
+  }
+}
+
+/**
+ * Registers the canonical 9 tools as stateless proxies forwarding calls over a persistent
+ * `DaemonHostConnection` to the central `noema daemon`.
+ */
+export function registerDaemonProxyTools(
+  tools: DshToolsService,
+  connection: DaemonHostConnection,
+  options?: { readonly callerDelegationId?: string },
+): () => void {
+  const disposers = harnessToolMetadata.map((meta) =>
+    tools.register({
+      name: meta.name,
+      description: meta.description,
+      parameters: meta.parameters,
+      output: { schema: OPEN_OBJECT_SCHEMA, render: renderJson },
+      isConcurrencySafe: () => meta.concurrencySafe,
+      execute(rawArgs, exec) {
+        const sessionId = exec.agent?.session.id ?? exec.agent?.id
+        return connection.request('tool/call', {
+          name: meta.name,
+          args: rawArgs,
+          callerHost: 'dsh',
+          ...(sessionId === undefined ? {} : { sessionId }),
+          ...(options?.callerDelegationId === undefined
+            ? {}
+            : { callerDelegationId: options.callerDelegationId }),
         })
       },
     }),
