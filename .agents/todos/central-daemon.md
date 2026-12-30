@@ -26,8 +26,8 @@
 
 ## Phase 4：Agent 大盘 UI
 
-- [ ] 基于 HTTP + SSE/WS 实现全局 DAG 工作关系图、多维统计报表与实时事件流日志，支持点击节点按需查看完整落盘输出。
-- [ ] 支持人工干预（`steer` / `abort` / 级联 `cancel`）与直接由 Daemon 托管 L0 会话的启动入口。
+- [x] 基于 HTTP + SSE 实现模块化零构建大盘（`packages/daemon/public/` + `dashboard-assets.ts`），展示全局 DAG 工作关系图、KPI 与按 Harness 汇总报表、实时 `trace_events` 事件流日志，并支持按需查看完整落盘输出。
+- [x] 支持人工干预（`steer` / `abort` / `cancel` / 级联子树取消 / 取消整棵 Run）与直接由 Daemon 托管 L0 会话的启动入口。
 
 ## 延后评估项（按需开启，不阻塞 MVP）
 

@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Noema Daemon Dashboard</title>
+    <link rel="stylesheet" href="/dashboard/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot" id="conn-dot" title="SSE 连接状态"></span>
+        <div>
+          <h1>Noema Daemon</h1>
+          <p class="subtitle" id="daemon-meta">正在连接中心守护进程...</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <label class="field-inline">
+          <span>Root Run</span>
+          <select id="run-filter">
+            <option value="">全部</option>
+          </select>
+        </label>
+        <button id="btn-refresh" class="btn" type="button">刷新</button>
+        <button id="btn-open-launch" class="btn btn-primary" type="button">启动 L0 会话</button>
+      </div>
+    </header>
+
+    <section class="kpi-strip" id="kpi-strip" aria-label="关键指标"></section>
+
+    <main class="workspace">
+      <section class="panel panel-dag">
+        <div class="panel-header">
+          <h2>任务拓扑（DAG）</h2>
+          <div class="panel-tools">
+            <span class="hint" id="dag-count">0 个节点</span>
+            <label class="checkbox-inline">
+              <input type="checkbox" id="toggle-show-closed" checked />
+              显示已关闭
+            </label>
+          </div>
+        </div>
+        <div class="dag-viewport" id="dag-viewport"></div>
+        <div class="harness-table-wrap">
+          <h3>按 Harness 汇总</h3>
+          <div id="harness-table"></div>
+        </div>
+      </section>
+
+      <aside class="panel panel-inspector">
+        <div class="panel-header">
+          <h2>节点详情与干预</h2>
+          <span class="hint" id="inspector-badge">未选择</span>
+        </div>
+        <div class="inspector-body" id="inspector-body">
+          <p class="empty-state">点击左侧拓扑节点查看血缘、轮次遥测、落盘输出或执行人工干预。</p>
+        </div>
+      </aside>
+    </main>
+
+    <section class="panel panel-traces">
+      <div class="panel-header">
+        <h2>实时事件流（trace_events）</h2>
+        <div class="panel-tools">
+          <select id="trace-type-filter">
+            <option value="">全部类型</option>
+            <option value="spawn">spawn</option>
+            <option value="send">send</option>
+            <option value="turn_settled">turn_settled</option>
+            <option value="wakeup">wakeup</option>
+            <option value="message">message</option>
+            <option value="error">error</option>
+          </select>
+          <label class="checkbox-inline">
+            <input type="checkbox" id="toggle-auto-scroll" checked />
+            自动滚动
+          </label>
+        </div>
+      </div>
+      <div class="trace-list" id="trace-list"></div>
+    </section>
+
+    <dialog id="launch-dialog" class="dialog">
+      <form id="launch-form" method="dialog" class="dialog-form">
+        <div class="panel-header">
+          <h2>启动 Daemon 托管 L0 会话</h2>
+          <button type="button" class="btn btn-sm" id="btn-close-launch">关闭</button>
+        </div>
+        <label class="field">
+          <span>Harness</span>
+          <select name="harness" required>
+            <option value="pi">pi</option>
+            <option value="agy">agy</option>
+            <option value="dsh">dsh</option>
+            <option value="codex">codex</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>角色名称（可选）</span>
+          <input name="name" type="text" placeholder="例如 orchestrator" />
+        </label>
+        <label class="field">
+          <span>工作目录（可选）</span>
+          <input name="cwd" type="text" placeholder="默认使用 Daemon cwd" />
+        </label>
+        <label class="field">
+          <span>模型（可选）</span>
+          <input name="model" type="text" placeholder="留空使用默认模型" />
+        </label>
+        <label class="field">
+          <span>初始指令</span>
+          <textarea name="prompt" rows="4" required placeholder="输入 L0 总控任务说明..."></textarea>
+        </label>
+        <div class="dialog-actions">
+          <button type="submit" class="btn btn-primary">启动</button>
+        </div>
+        <p class="form-error" id="launch-error" hidden></p>
+      </form>
+    </dialog>
+
+    <script type="module" src="/dashboard/js/app.js"></script>
+  </body>
+</html>

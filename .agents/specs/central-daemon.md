@@ -1,6 +1,6 @@
 # 统一中心 Daemon、多级递归委派与 Agent 大盘规范
 
-> **当前实现状态**：核心契约（`packages/core`）与中心 Daemon MVP（`packages/daemon`：单实例 `noema daemon`、可配置 `sqlite`/`turso` 存储、`trace_events`、Unix Socket `0600`、本地 `127.0.0.1` HTTP + SSE API、`noema mcp` 代理）已落地并通过单测；真实宿主薄客户端迁移（Phase 3）、真机 `L0 → L1 → L2` 联调与 Agent 大盘前端（Phase 4）尚未实现（进度见 [todos/central-daemon.md](../todos/central-daemon.md)，设计取舍见 [003-central-daemon-and-dashboard.md](../proposals/003-central-daemon-and-dashboard.md)）。
+> **当前实现状态**：核心契约（`packages/core`）、中心 Daemon MVP（`packages/daemon`：单实例 `noema daemon`、可配置 `sqlite`/`turso` 存储、`trace_events`、Unix Socket `0600`、本地 `127.0.0.1` HTTP + SSE API、`noema mcp` 代理）、四套宿主的可选薄客户端/反向 RPC 接入以及内置 Agent 大盘 UI 均已落地并通过单测；真机 `L0 → L1 → L2` 联调与默认切换/发版策略待收口（进度见 [todos/central-daemon.md](../todos/central-daemon.md)，设计取舍见 [003-central-daemon-and-dashboard.md](../proposals/003-central-daemon-and-dashboard.md)）。
 
 ## 目标
 

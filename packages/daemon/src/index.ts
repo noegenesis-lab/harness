@@ -4,6 +4,11 @@ export {
   startCentralDaemon,
 } from './daemon.js'
 export {
+  loadDashboardAsset,
+  resolveDefaultPublicDir,
+  type StaticAsset,
+} from './dashboard-assets.js'
+export {
   CentralSessionDispatcher,
   type HostReverseDispatchHandler,
 } from './dispatcher.js'

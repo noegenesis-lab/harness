@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { DelegationHarness, DelegationService, WakeupService } from '@noegenesis/harness-core'
+import { loadDashboardAsset, resolveDefaultPublicDir } from './dashboard-assets.js'
 import { summarizeMetrics } from './metrics.js'
 import { DEFAULT_HTTP_HOST, DEFAULT_HTTP_PORT } from './paths.js'
 import type { DaemonStorageBackend, DaemonTraceStore } from './storage-port.js'
@@ -9,6 +10,7 @@ import type { TraceEventType } from './trace-store.js'
 export interface DaemonHttpServerOptions {
   readonly host?: string
   readonly port?: number
+  readonly publicDir?: string
 }
 
 export interface DaemonHttpServerDeps {
@@ -311,6 +313,20 @@ export class DaemonHttpServer {
         req.once('close', cleanup)
         res.once('close', cleanup)
         return
+      }
+
+      if (method === 'GET' && (pathname === '/' || pathname.startsWith('/dashboard/'))) {
+        const publicDir = this.deps.options?.publicDir ?? resolveDefaultPublicDir()
+        const asset = await loadDashboardAsset(publicDir, pathname)
+        if (asset !== undefined) {
+          res.writeHead(200, {
+            'content-type': asset.contentType,
+            'content-length': asset.body.length,
+            'cache-control': 'no-store',
+          })
+          res.end(asset.body)
+          return
+        }
       }
 
       sendJson(res, 404, { error: `Not found: ${method} ${pathname}` })

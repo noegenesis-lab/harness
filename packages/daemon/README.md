@@ -36,10 +36,11 @@ noema mcp --socket ~/.noema-daemon/daemon.sock
 | `NOEMA_TURSO_AUTH_TOKEN` | — | Optional auth token for remote Turso Cloud (never persisted or logged). |
 | `NOEMA_DAEMON_SOCKET` | `<dataDir>/daemon.sock` | Override Unix socket path (`0600`). |
 
-## Localhost HTTP + SSE API
+## Localhost HTTP + SSE API & Dashboard
 
-Binds strictly to `127.0.0.1` (default port `43120`):
+Binds strictly to `127.0.0.1` (default port `43120`). Open `http://127.0.0.1:43120/` in your browser for the built-in dashboard UI (DAG topology, per-harness metrics, node inspector with paginated full-output reader, live SSE trace timeline, `steer`/`abort`/`cancel`/subtree cancel controls, and daemon-hosted L0 launcher).
 
+- `GET /` and `GET /dashboard/*` (static dashboard assets)
 - `GET /health`
 - `GET /api/state`
 - `GET /api/rules`
