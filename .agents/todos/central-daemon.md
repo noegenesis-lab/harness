@@ -11,10 +11,11 @@
 
 ## Phase 2：中心 Daemon MVP（`packages/daemon`）
 
-- [ ] 确定 SQLite 实现选型（优先评估 Node.js 内建 `node:sqlite` 与原生驱动兼容性，确保 `tsrs` 类型检查与跨平台运行无负担）。
-- [ ] 新建 `packages/daemon`（`@noegenesis/harness-daemon`，`noema daemon` CLI），实现单实例 Unix Socket（`0600`）与本地 HTTP + SSE/WS API。
-- [ ] 实现基于 `WakeupRepository` 端口的 SQLite 仓储与 Append-Only `trace_events` 表（记录 `spawn` / `send` / `message` / `turn_settled` / `wakeup` / `error`），并提供可选 `state.json` 迁移脚本。
-- [ ] 实现 `L1` 启动参数注入 `NOEMA_CALLER_DELEGATION_ID`，并端到端实测 `L0 → L1 → L2` 递归委派（包含 `agy acp` 作为无外部 push 的 `L1`）。
+- [x] 确定存储选型：做成可配置后端——默认零依赖 Node 内建 `node:sqlite`（`DatabaseSync` + WAL），并支持通过 `NOEMA_DAEMON_STORAGE=turso` 动态加载可选依赖 `@libsql/client`（本地 `file:` 或远端 Turso Cloud）。
+- [x] 新建 `packages/daemon`（`@noegenesis/harness-daemon`，`noema daemon` CLI 与无状态 `noema mcp` 代理），实现单实例 Unix Socket（`0600`）与本地 `127.0.0.1` HTTP + SSE API。
+- [x] 实现基于 `WakeupRepository` 端口的可插拔仓储与 Append-Only `trace_events` 表（记录 `spawn` / `send` / `message` / `turn_settled` / `wakeup` / `error`），并提供幂等 `import-state` 迁移命令。
+- [x] 端到端单测验证 `L0 → L1 → L2` 递归委派（含无外部 push 的 fake `agy acp` 作为 `L1`）、单实例抢锁、HTTP/SSE、遥测汇总与级联取消。
+- [ ] 使用真实 `agy acp` / `pi` / `codex` 子进程通过 `noema mcp` 跑一轮真机 `L0 → L1 → L2` 联调复核（建议结合 Phase 3 薄宿主迁移完成）。
 
 ## Phase 3：薄宿主迁移
 

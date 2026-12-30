@@ -1,0 +1,55 @@
+{
+  "name": "@noegenesis/harness-daemon",
+  "version": "0.1.0",
+  "license": "MIT",
+  "author": {
+    "name": "Noegenesis Lab",
+    "url": "https://github.com/noegenesis-lab"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/noegenesis-lab/harness.git",
+    "directory": "packages/daemon"
+  },
+  "homepage": "https://github.com/noegenesis-lab/harness/tree/main/packages/daemon#readme",
+  "bugs": {
+    "url": "https://github.com/noegenesis-lab/harness/issues"
+  },
+  "description": "Central single-instance daemon, SQLite trace store, and HTTP/SSE API for multi-host autonomous wakeups and recursive delegation",
+  "keywords": [
+    "daemon",
+    "sqlite",
+    "sse",
+    "mcp",
+    "ai-agent",
+    "autonomous-wakeup",
+    "delegation"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "bin": {
+    "noema": "./dist/cli.js"
+  },
+  "dependencies": {
+    "@noegenesis/harness-core": "workspace:*"
+  },
+  "scripts": {
+    "build": "tsrs -p tsconfig.json",
+    "typecheck": "tsrs --noEmit -p tsconfig.json"
+  }
+}
