@@ -25,7 +25,7 @@
    - **Daemon 托管 L0（首选无痛路径）**：由中心 Daemon 直接通过 `agy acp` / `pi rpc` / `dsh rpc` / `codex app-server` 托管 L0 会话，彻底避开外部 CLI 唤醒与凭据隔离限制。
    - **外部终端启动 `agy CLI` 接入**：中心 Daemon 自身不改变 `agy` Hook/MCP 的环境变量隔离边界；该入口保留 `Stop` Hook（`turn_end`）与 `PreInvocation` Hook 降级注入。仅在未来确有强需求时，再评估给中心 Daemon 增加跨宿主通用的 `noema await`（事件长连接等待）或可选的 `run_command` 显式同步。
 3. **存储升级与双视图分离**：
-   - 采用 SQLite + Append-Only `trace_events` 替代全量重写 `state.json`；
+   - 采用可配置的 SQLite（默认内建 `node:sqlite` WAL）/ Turso（可选 `@libsql/client`）+ Append-Only `trace_events` 替代全量重写 `state.json`；
    - 大盘 UI（面向人类）提供拓扑图、遥测报表与人工干预，MCP 工具面（面向各层 Agent）维持轻量摘要与有界分页输出。
 4. **血缘、唤醒路由与遥测契约**：
    - `RuleTarget` 新增 `{ kind: 'delegation', delegationId }`；
